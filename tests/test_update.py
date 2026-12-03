@@ -385,3 +385,22 @@ def test_a_pronoun_tagged_as_a_person_is_left_to_coreference(corpus):
                               for c in candidates)
     entities = json.loads(web_data(root, "pronouns")["entities.json"])
     assert not any(e["label"] == "He" for e in entities)
+
+
+def test_selection_pairs_each_episode_with_its_own_folder():
+    """The selection keeps its written order; the episodes come sorted by path."""
+    from types import SimpleNamespace
+    from spoken_record.build import selection_rows
+
+    def selected(code, path):
+        return SimpleNamespace(code=code, source_path=path)
+
+    def folder(path, episode_id):
+        return {"manifest": {"source_path": path}, "bundle": SimpleNamespace(episode=SimpleNamespace(episode_id=episode_id))}
+
+    chosen = [selected("HoP 230", "HoP/HoP230.json"), selected("HAP 54", "HAP/HAP54.json")]
+    episodes = sorted([folder("HoP/HoP230.json", "ep-hop"), folder("HAP/HAP54.json", "ep-hap")],
+                      key=lambda row: row["manifest"]["source_path"])
+    rows = selection_rows(chosen, episodes)
+    assert [(r["code"], r["episode_id"]) for r in rows] == [("HoP 230", "ep-hop"), ("HAP 54", "ep-hap")]
+    assert rows[0]["episode_folder_sha256"] == sha256(json.dumps({"source_path": "HoP/HoP230.json"}).encode())

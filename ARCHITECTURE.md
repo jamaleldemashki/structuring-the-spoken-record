@@ -302,7 +302,8 @@ layout). It reads the files written by the build: `site`, `episodes`, `passages`
 
 There are two kinds of edges, and the app keeps them apart:
 
-- **relation**: a named, directed relation from GLiREL, marked as NLI-supported or unverified.
+- **relation**: a named, directed relation from GLiREL that the NLI check supported. Abstained
+  and contradicted ones stay in `graph.json` but never reach the app.
 - **co_discussed**: two entities mentioned in the same passages, weighted by the number of
   shared passages and by PMI, so specific pairs rank above generic ones. This says nothing
   about how the two are related.

@@ -298,17 +298,24 @@ def settings_files(root, corpus, corpus_name) -> list[str]:
     return sorted(paths)
 
 
+def selection_rows(chosen, episodes) -> list[dict]:
+    """Each selected episode with the folder it was built from. Paired by transcript path,
+    because the selection keeps the order it was written in ("HoP 230-254, HAP 54") and the
+    episodes are sorted."""
+    by_path = {row["manifest"]["source_path"]: row for row in episodes}
+    return [{"code": s.code, "source_path": s.source_path,
+             "episode_id": by_path[s.source_path]["bundle"].episode.episode_id,
+             "episode_folder_sha256": sha256(json.dumps(by_path[s.source_path]["manifest"], sort_keys=True).encode())}
+            for s in chosen]
+
+
 def write_build(root, output, export, corpus_name, corpus, build_id, chosen, episodes, reports, records,
                 cache_counts, now, started, step_seconds):
     output.mkdir(parents=True)
     for name, rows in records["jsonl"].items():
         dump_jsonl(output / name, list(rows))
     (output / "graph.json").write_bytes(encode_graph(records["graph"]))
-    selection = [{"code": s.code, "source_path": s.source_path,
-                  "episode_id": row["bundle"].episode.episode_id,
-                  "episode_folder_sha256": sha256(json.dumps(row["manifest"], sort_keys=True).encode())}
-                 for s, row in zip(chosen, sorted(episodes, key=lambda row: row["manifest"]["source_path"]))]
-    dump_json(output / "selection.json", {"episodes": selection})
+    dump_json(output / "selection.json", {"episodes": selection_rows(chosen, episodes)})
     settings = {"corpus": corpus_name, **{name: path for name, path in corpus.steps.model_dump().items() if path}}
     # A copy of every settings file goes into the build, so it can be checked later even
     # after the settings were edited.

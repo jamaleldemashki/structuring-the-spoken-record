@@ -15,8 +15,11 @@ python3.11 -m venv .venv
 .venv/bin/python -m pip install -r requirements-coreference.lock  # FCoref
 .venv/bin/python -m pip install seqeval==1.2.2 --use-pep517
 .venv/bin/python -m pip install -r requirements-relations.lock    # GLiREL
-.venv/bin/python -m pip install --no-deps --no-build-isolation .
+.venv/bin/python -m pip install --no-deps --no-build-isolation -e .
 ```
+
+The last line installs the package in editable mode, so `spoken-record` always runs the code
+in `src/`. Without `-e` the command keeps running the code of the last install.
 
 `requirements-dev.lock` also installs spaCy's English model (`en_core_web_sm` 3.8.0), whose
 lemma tables build the matching keys of terms.

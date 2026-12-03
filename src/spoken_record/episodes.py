@@ -15,8 +15,9 @@ Each episode gets a folder in ``data/episodes/<corpus>/<transcript name>/``:
 
 A part is redone only when its key changes. The key holds everything the part depends on:
 the transcript, the settings and the model revision. Changing the GLiREL settings, for
-example, touches no episode folder at all. Nothing in here uses a corpus-wide ID, so adding
-other episodes never changes an episode folder.
+example, redoes only the graph part, and its model calls come from the cache wherever the
+input is unchanged. Nothing in here uses a corpus-wide ID, so adding other episodes never
+changes an episode folder.
 """
 
 import json
