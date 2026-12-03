@@ -139,6 +139,7 @@ def build_records(root, corpus, setup, episodes, run_id, wikidata, model_cache, 
     from spoken_record.relations import build_cooccurrence
     from spoken_record.resolution import name_mentions, resolution_fingerprint, rules_for, validate_aliases
     from spoken_record.resolution_models import AliasRule, ResolutionConfig
+    from spoken_record.title_spelling import title_alias_rules
     from spoken_record.graph import build_graph
     from spoken_record.web_export import build_web_data
     from spoken_record.web_models import WebExportConfig
@@ -156,6 +157,8 @@ def build_records(root, corpus, setup, episodes, run_id, wikidata, model_cache, 
     mentions = name_mentions(mentions, resolution)
     rules = [AliasRule.model_validate(row) for row in read_jsonl(workspace_path(root, resolution.aliases))]
     rules = rules_for(rules, mentions, episode_records)
+    title_rules = title_alias_rules(setup.corpus_id, catalog_titles(corpus, setup, episode_records), mentions, rules)
+    rules = rules + title_rules
     validate_aliases(rules, mentions, episode_records)
     refinement, _ = config_of(root, IdentityRefinementConfig, steps.refine)
     entities, assignments, resolution_decisions, queue, redirects, identity_candidates = corpus_identities(
@@ -258,6 +261,7 @@ def build_records(root, corpus, setup, episodes, run_id, wikidata, model_cache, 
             "episode_entities.jsonl": episode_entities, "corpus_entities.jsonl": entities,
             "assignments.jsonl": assignments, "resolution_decisions.jsonl": resolution_decisions,
             "review_queue.jsonl": queue, "identity_candidates.jsonl": identity_candidates,
+            "title_alias_rules.jsonl": title_rules,
             "redirects.jsonl": redirects, "episode_entity_map.jsonl": [
                 {"episode_entity_id": unit, "corpus_entity_id": target} for unit, target in sorted(units.items())],
             "wikidata_candidates.jsonl": wikidata_candidates, "link_decisions.jsonl": link_decisions,
@@ -270,6 +274,13 @@ def build_records(root, corpus, setup, episodes, run_id, wikidata, model_cache, 
         "graph": graph,
         "web": web_files,
     }
+
+
+def catalog_titles(corpus, setup, episodes) -> list[str]:
+    """The titles of the chosen episodes and of every metadata row, each once."""
+    titles = [e.title for e in episodes if e.title]
+    titles += [str(row[name]) for row in setup.metadata_rows for name in corpus.title_fields if row.get(name)]
+    return list(dict.fromkeys(titles))
 
 
 def filter_records(root, corpus, bundles, entities):

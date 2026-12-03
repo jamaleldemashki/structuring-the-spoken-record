@@ -5,6 +5,7 @@
   "metadata": "HoP/00_infos/hop_episodes_cache.jsonl",
   "audit": "data/audit/episode_audit.jsonl",
   "quarantine": "data/audit/quarantine.jsonl",
+  "title_fields": ["title", "nav_title"],
   "episode_codes": {
     "series_field": "sub_show",
     "number_fields": [

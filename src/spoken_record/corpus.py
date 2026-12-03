@@ -67,6 +67,10 @@ class CorpusConfig(BaseModel):
     steps: StepConfigs
     # Entities of these types that are linked to the same Wikidata item become one entity.
     merge_by_wikidata: list[EntityType] = Field(default_factory=list)
+    # Fields of the metadata rows that hold episode titles. Their spelling of names corrects
+    # what speech recognition heard (see title_spelling.py). The titles of the chosen
+    # episodes are always used.
+    title_fields: list[str] = Field(default_factory=list)
 
 
 class SelectedEpisode(BaseModel):

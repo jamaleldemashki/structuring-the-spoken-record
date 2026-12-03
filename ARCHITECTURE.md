@@ -432,7 +432,10 @@ stay apart from a handful of episodes up to several hundred.
   real second corpus.
 - Concepts and periods merge across episodes by exact name only. Related concepts ("soul",
   "rational soul") stay separate nodes.
-- Transcription errors in names ("Kilward B") are not merged automatically.
+- Transcription errors in names are corrected only from the episode titles
+  (`title_spelling.py`): "Robert Kilwordby" takes the spelling "Robert Kilwardby" of a title.
+  A name no title spells, or one more than one edit per five letters away ("Kilward B",
+  "Peter Olivier" for Olivi), stays as it was heard.
 - Related passages compare every passage with every other one, as matrix products on blocks
   of 512 passages. At the size of the whole archive (about 13,600 passages) that takes a few
   seconds. Far beyond it, an index of nearest neighbours would be needed.
