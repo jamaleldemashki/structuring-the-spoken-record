@@ -59,6 +59,25 @@ PERSON_CONTRADICTIONS = {"album", "book", "city", "country", "film", "language",
                          "species", "television series", "village"}
 
 
+# The longest wait between two attempts, whatever the server asks for.
+MAX_WAIT_SECONDS = 60
+
+
+def retry_after(response) -> float:
+    """Seconds the server asks us to wait. Retry-After can also be a date, which we don't
+    parse: then five seconds."""
+    try:
+        return min(float(response.headers.get("Retry-After", 5)), MAX_WAIT_SECONDS)
+    except ValueError:
+        return 5.0
+
+
+def cache_params(params: dict) -> dict:
+    """The request without maxlag. maxlag only says when the server may refuse, not what it
+    answers, so it must not make cached answers look new."""
+    return {k: v for k, v in params.items() if k != "maxlag"}
+
+
 class WikidataRetriever:
     """Small client for the Wikidata (MediaWiki) API, with retries."""
 
@@ -88,7 +107,7 @@ class WikidataRetriever:
         """
         keep = keep or (lambda payload: payload)
         if self.cache is not None:
-            key = self.cache.key("wikidata", self.config.api_url, params)
+            key = self.cache.key("wikidata", self.config.api_url, cache_params(params))
             cached = self.cache.get(key)
             if cached is not None:
                 return cached
@@ -98,19 +117,23 @@ class WikidataRetriever:
         return keep(self._fetch(params))
 
     def _fetch(self, params: dict) -> dict:
+        """One request with retries. Waits double up to a minute, or as long as the server
+        asks: Wikimedia sends Retry-After with "too many requests" (429), "unavailable" (503)
+        and the maxlag error."""
         last_error: Exception | None = None
         for attempt in range(self.config.retries):
-            wait = min(2 ** attempt, 4)
+            wait = min(2 ** attempt, MAX_WAIT_SECONDS)
             try:
                 response = self.session.get(self.config.api_url, params=params,
                                             timeout=self.config.request_timeout_seconds)
+                if response.status_code in (429, 503):
+                    wait = max(wait, retry_after(response))
+                    raise RuntimeError(f"Wikidata answered {response.status_code}")
                 response.raise_for_status()
                 payload = response.json()
                 if "error" in payload:
-                    # With maxlag set, Wikimedia returns an error while its replicas lag behind
-                    # and says in Retry-After how long to wait.
                     if payload["error"].get("code") == "maxlag":
-                        wait = max(wait, float(response.headers.get("Retry-After", 5)))
+                        wait = max(wait, retry_after(response))
                     raise RuntimeError(f"Wikidata API error: {payload['error']}")
                 if self.config.request_delay_seconds:
                     time.sleep(self.config.request_delay_seconds)
@@ -156,7 +179,7 @@ class WikidataRetriever:
         found, missing, keys = {}, [], {}
         for qid in dict.fromkeys(qids):
             if self.cache is not None:
-                keys[qid] = self.cache.key("wikidata-item", self.config.api_url, params, qid)
+                keys[qid] = self.cache.key("wikidata-item", self.config.api_url, cache_params(params), qid)
                 cached = self.cache.get(keys[qid])
                 if cached is not None:
                     found[qid] = cached

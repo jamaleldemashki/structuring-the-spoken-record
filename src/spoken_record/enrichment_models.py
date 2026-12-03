@@ -14,8 +14,8 @@ class EnrichmentConfig(BaseModel):
     request_timeout_seconds: float = Field(default=20, gt=0)
     request_delay_seconds: float = Field(default=0.25, ge=0)
     retries: int = Field(default=3, ge=1, le=10)
-    # maxlag lets Wikimedia tell us to wait when its servers lag. null leaves it out,
-    # which is fine for small read-only runs.
+    # maxlag lets Wikimedia tell us to wait when its servers lag. Wikimedia asks bots to
+    # send it. null leaves it out.
     maxlag: int | None = Field(default=5, ge=1)
     entity_types: list[Literal["Person"]] = Field(default_factory=lambda: ["Person"], min_length=1)
     # Optional JSONL file with reviewed QIDs for entities the linker left ambiguous or NIL.

@@ -21,6 +21,7 @@ other episodes never changes an episode folder.
 
 import json
 from pathlib import Path, PurePosixPath
+from time import perf_counter
 
 from spoken_record.adapters.base import sha256
 from spoken_record.cache import Cache
@@ -184,8 +185,9 @@ def update_episode(root: Path, corpus: CorpusConfig, setup: IngestSetup, selecte
         raise ValueError(f"{selected.source_path}: {skipped[1]}")
     data = setup.source_path(selected.source_path).read_bytes()
     source_sha256 = sha256(data)
-    redone = []
+    redone, seconds = [], {}
     part_keys = keys(root, corpus, setup, source_sha256, None)
+    started = perf_counter()
     if not part_is_current(folder, manifest, "source", part_keys["source"]):
         bundle = setup.read(selected.source_path, data, selected.expected_sha256, RUN_ID)
         # The other parts stay. They are keyed by the transcript version, so they are only
@@ -196,12 +198,14 @@ def update_episode(root: Path, corpus: CorpusConfig, setup: IngestSetup, selecte
             "transcript.json": bundle.transcript.model_dump(mode="json"),
             "segments.jsonl": bundle.segments})}
         redone.append("source")
+        seconds["source"] = round(perf_counter() - started, 3)
     bundle = load_bundle(folder)
     manifest.update({"episode_id": bundle.episode.episode_id, "source_path": selected.source_path,
                      "source_sha256": source_sha256,
                      "transcript_version_id": bundle.transcript.transcript_version_id})
     part_keys = keys(root, corpus, setup, source_sha256, bundle.transcript.transcript_version_id)
 
+    started = perf_counter()
     if not part_is_current(folder, manifest, "passages", part_keys["passages"]):
         from spoken_record.passages import build_passages, check_passages
         config = SegmentationConfig.model_validate_json(workspace_path(root, corpus.steps.segment).read_bytes())
@@ -210,14 +214,18 @@ def update_episode(root: Path, corpus: CorpusConfig, setup: IngestSetup, selecte
         manifest["parts"]["passages"] = {"key": part_keys["passages"], "files": write_part(folder, {
             "passages.jsonl": built})}
         redone.append("passages")
+        seconds["passages"] = round(perf_counter() - started, 3)
     passages = [Passage.model_validate(row) for row in read_jsonl(folder / "passages.jsonl")]
 
+    started = perf_counter()
     if not part_is_current(folder, manifest, "mentions", part_keys["mentions"]):
         candidates, mentions = extract_mentions(root, corpus, bundle, passages, models)
         manifest["parts"]["mentions"] = {"key": part_keys["mentions"], "files": write_part(folder, {
             "candidates.jsonl": candidates, "mentions.jsonl": mentions})}
         redone.append("mentions")
+        seconds["mentions"] = round(perf_counter() - started, 3)
 
+    started = perf_counter()
     if not part_is_current(folder, manifest, "coreference", part_keys["coreference"]):
         from spoken_record.coreference import predict_clusters
         model, config = models.coreference()
@@ -226,12 +234,16 @@ def update_episode(root: Path, corpus: CorpusConfig, setup: IngestSetup, selecte
             "coreference_clusters.json": {"transcript_version_id": bundle.transcript.transcript_version_id,
                                           "clusters": clusters}})}
         redone.append("coreference")
+        seconds["coreference"] = round(perf_counter() - started, 3)
 
+    started = perf_counter()
     if not part_is_current(folder, manifest, "graph", part_keys["graph"]):
         manifest["parts"]["graph"] = {"key": part_keys["graph"], "files": write_part(folder, episode_graph(
             root, corpus, setup, bundle, passages, folder, models))}
         redone.append("graph")
+        seconds["graph"] = round(perf_counter() - started, 3)
 
+    started = perf_counter()
     if not part_is_current(folder, manifest, "embeddings", part_keys["embeddings"]):
         texts = [passage.text for passage in passages]
         encoded = models.encoder().encode(texts) if texts else []
@@ -240,9 +252,11 @@ def update_episode(root: Path, corpus: CorpusConfig, setup: IngestSetup, selecte
         manifest["parts"]["embeddings"] = {"key": part_keys["embeddings"], "files": write_part(folder, {
             "passage_embeddings.jsonl": rows})}
         redone.append("embeddings")
+        seconds["embeddings"] = round(perf_counter() - started, 3)
 
     dump_json_replace(manifest_path, manifest)
-    return {"source_path": selected.source_path, "folder": str(folder.relative_to(root)), "redone": redone}
+    return {"source_path": selected.source_path, "folder": str(folder.relative_to(root)), "redone": redone,
+            "seconds": seconds}
 
 
 def dump_json_replace(path: Path, value: dict) -> None:

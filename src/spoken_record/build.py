@@ -37,6 +37,32 @@ from spoken_record.ingestion import dump_json, dump_jsonl, read_jsonl, workspace
 
 BUILD_ROOT = "data/builds"
 EXPORT_ROOT = "export"
+LOG_ROOT = "data/logs"
+
+
+class StepTimer:
+    """Seconds per step of a run. A step ends when the next one starts. Every message also
+    goes to a log file as the run goes, so a run that stops halfway still leaves a record."""
+
+    def __init__(self, progress, log_path: Path | None = None):
+        self.progress, self.log_path, self.seconds = progress, log_path, {}
+        self.current, self.started = None, 0.0
+
+    def say(self, message: str) -> None:
+        self.progress(message)
+        if self.log_path is not None:
+            with self.log_path.open("a", encoding="utf-8") as handle:
+                handle.write(f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ} {message}\n")
+
+    def start(self, name: str) -> None:
+        self.stop()
+        self.current, self.started = name, perf_counter()
+        self.say(name)
+
+    def stop(self) -> None:
+        if self.current is not None:
+            self.seconds[self.current] = round(perf_counter() - self.started, 3)
+            self.current = None
 
 
 def config_of(root: Path, model, name: str):
@@ -58,7 +84,10 @@ def update(root: Path, corpus_name: str, selection: str, build_id: str | None = 
     if output.exists() or export.exists():
         raise FileExistsError(output if output.exists() else export)
     chosen = select_episodes(setup, corpus.episode_codes, selection)
-    progress(f"{len(chosen)} episodes selected")
+    log_path = root / LOG_ROOT / f"{build_id}.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    steps = StepTimer(progress, log_path)
+    steps.say(f"{len(chosen)} episodes selected")
 
     wikidata = Cache(root / "data/cache/wikidata.sqlite")
     model_cache = Cache(root / "data/cache/models.sqlite")
@@ -66,29 +95,36 @@ def update(root: Path, corpus_name: str, selection: str, build_id: str | None = 
         wikidata.clear()
     models = Models(root, corpus, model_cache, loaders)
     reports = []
-    for number, selected in enumerate(chosen, 1):
-        report = update_episode(root, corpus, setup, selected, models)
-        reports.append(report)
-        progress(f"[{number}/{len(chosen)}] {selected.code or selected.source_path}: "
-                 + (", ".join(report["redone"]) if report["redone"] else "up to date"))
-
     try:
+        steps.start("episodes")
+        for number, selected in enumerate(chosen, 1):
+            report = update_episode(root, corpus, setup, selected, models)
+            reports.append(report)
+            steps.say(f"[{number}/{len(chosen)}] {selected.code or selected.source_path}: "
+                      + (", ".join(f"{part} {report['seconds'][part]:.1f} s" for part in report["redone"])
+                         if report["redone"] else "up to date"))
+        steps.start("load episodes")
         episodes = sorted((load_episode(episode_dir(root, setup.corpus_id, setup, s.source_path)) for s in chosen),
                           key=lambda row: row["bundle"].episode.episode_id)
         records = build_records(root, corpus, setup, episodes, build_id, wikidata, model_cache, models,
-                                loaders, now, progress)
+                                loaders, now, timer=steps)
+        steps.stop()
+    except Exception as error:
+        steps.say(f"stopped: {error!r}")
+        raise
     finally:
         cache_counts = {"wikidata_hits": wikidata.hits, "wikidata_misses": wikidata.misses,
                         "model_hits": model_cache.hits, "model_misses": model_cache.misses}
         wikidata.close()
         model_cache.close()
-    progress("writing the build")
+    steps.say("writing the build")
     write_build(root, output, export, corpus_name, corpus, build_id, chosen, episodes, reports, records,
-                cache_counts, now, started)
+                cache_counts, now, started, steps.seconds)
+    steps.say(f"done in {perf_counter() - started:.1f} s")
     return output
 
 
-def build_records(root, corpus, setup, episodes, run_id, wikidata, model_cache, models, loaders, now, progress):
+def build_records(root, corpus, setup, episodes, run_id, wikidata, model_cache, models, loaders, now, timer):
     from spoken_record.consolidation import (corpus_identities, lift_coreference, lift_relations,
                                              merge_by_wikidata, supported_by_namesake, unit_map)
     from spoken_record.discovery import PassageEncoder, compute_discovery
@@ -115,7 +151,7 @@ def build_records(root, corpus, setup, episodes, run_id, wikidata, model_cache, 
                       key=lambda m: (m.transcript_version_id, m.char_start, m.char_end, m.type))
     unit_assignments = [a for row in episodes for a in row["assignments"]]
 
-    progress("merge")
+    timer.start("merge")
     resolution, _ = config_of(root, ResolutionConfig, steps.resolve)
     mentions = name_mentions(mentions, resolution)
     rules = [AliasRule.model_validate(row) for row in read_jsonl(workspace_path(root, resolution.aliases))]
@@ -129,7 +165,7 @@ def build_records(root, corpus, setup, episodes, run_id, wikidata, model_cache, 
     episode_entities = resolve_records(run_id, setup.corpus_id, mentions, passages, rules, resolution,
                                        resolution_fingerprint(resolution, rules))[0]
 
-    progress("link")
+    timer.start("link")
     config, _ = config_of(root, EntityLinkingConfig, steps.link)
     eligible, contexts, _ = linking_inputs(list(entities), mentions, list(assignments), passages, config)
     retriever = loaders.get("wikidata", WikidataRetriever)(config)
@@ -142,14 +178,14 @@ def build_records(root, corpus, setup, episodes, run_id, wikidata, model_cache, 
     link_decisions = make_decisions(run_id, eligible, list(wikidata_candidates), config)
     entities = apply_decisions(run_id, list(entities), list(link_decisions))
     if corpus.merge_by_wikidata:
-        progress("merge by Wikidata item")
+        timer.start("merge by Wikidata item")
         supported = supported_by_namesake(list(entities), link_decisions, wikidata_candidates,
                                           config.linked_threshold, corpus.merge_by_wikidata, config.type_weight)
         entities, assignments, resolution_decisions, redirects = merge_by_wikidata(
             run_id, list(entities), list(assignments), list(resolution_decisions), list(redirects),
             identity_candidates, link_decisions, corpus.merge_by_wikidata, supported)
 
-    progress("lift")
+    timer.start("lift")
     units = unit_map(unit_assignments, assignments)
     links = lift_coreference([link for row in episodes for link in row["coreference_links"]], units)
     relation_candidates, assertions = lift_relations(
@@ -160,10 +196,10 @@ def build_records(root, corpus, setup, episodes, run_id, wikidata, model_cache, 
     relation_contexts = [c for row in episodes for c in row["relation_contexts"]]
     cooccurrence = build_cooccurrence(run_id, passages, mentions, list(assignments))
 
-    progress("filters")
+    timer.start("filters")
     boilerplate, generic = filter_records(root, corpus, [row["bundle"] for row in episodes], list(entities))
 
-    progress("discover")
+    timer.start("discover")
     config, _ = config_of(root, DiscoveryConfig, steps.discover)
     stored = {item["input_sha256"]: {k: v for k, v in item.items() if k not in ("passage_id", "input_sha256")}
               for row in episodes for item in row["embeddings"]}
@@ -184,7 +220,7 @@ def build_records(root, corpus, setup, episodes, run_id, wikidata, model_cache, 
                   for tv, spans in sorted(boilerplate.items()) for start, end in spans]
     _, _, connections, _ = compute_discovery(identity, exclusions, config, encode)
 
-    progress("enrich")
+    timer.start("enrich")
     config, _ = config_of(root, EnrichmentConfig, steps.enrich)
     reviewed = load_reviewed(workspace_path(root, config.reviewed_qids).read_bytes() if config.reviewed_qids else b"")
     qids = sorted({qid for qid, _ in targets(list(entities), reviewed, config).values()})
@@ -195,20 +231,20 @@ def build_records(root, corpus, setup, episodes, run_id, wikidata, model_cache, 
         raise ValueError("retriever did not return exactly the requested QIDs")
     facts = build_facts(run_id, list(entities), reviewed, raw_facts, now.year, config)
 
-    progress("graph")
+    timer.start("graph")
     graph = build_graph(run_id, setup.corpus_id, episode_records, passages, mentions, list(entities),
                         list(assignments), list(relation_candidates), list(assertions), evidence,
                         verification_decisions, facts, connections, boilerplate, generic,
                         [segment for row in episodes for segment in row["bundle"].segments])
 
-    progress("web")
+    timer.start("web")
     config, _ = config_of(root, WebExportConfig, steps.web)
     web_files = build_web_data(graph, config)
 
     if steps.search:
         # Vectors for asking questions in the app. They come from a model, so validation can
         # only check their hash, not redo them from graph.json.
-        progress("search")
+        timer.start("search")
         from spoken_record.search_index import SearchConfig, search_payload
         from spoken_record.web_export import encode as encode_web
         config, _ = config_of(root, SearchConfig, steps.search)
@@ -263,7 +299,7 @@ def settings_files(root, corpus, corpus_name) -> list[str]:
 
 
 def write_build(root, output, export, corpus_name, corpus, build_id, chosen, episodes, reports, records,
-                cache_counts, now, started):
+                cache_counts, now, started, step_seconds):
     output.mkdir(parents=True)
     for name, rows in records["jsonl"].items():
         dump_jsonl(output / name, list(rows))
@@ -288,6 +324,7 @@ def write_build(root, output, export, corpus_name, corpus, build_id, chosen, epi
         "package_version": __version__, "started_utc": now.isoformat(),
         "elapsed_seconds": round(perf_counter() - started, 4), "python": platform.python_version(),
         "export": str(export.relative_to(root)), "settings": settings, "settings_sha256": support, "episodes": reports, "cache": cache_counts,
+        "step_seconds": step_seconds,
         "counts": json.loads(records["web"]["summary.json"]),
         "code_sha256": {str(p.relative_to(code_root)): sha256(p.read_bytes()) for p in sorted(code_root.rglob("*.py"))},
         "artifact_sha256": {name: sha256((output / name).read_bytes()) for name in names}}

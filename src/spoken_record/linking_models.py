@@ -39,8 +39,8 @@ class EntityLinkingConfig(BaseModel):
     # Extra description words that count as type evidence, on top of the English defaults
     # (for example {"Person": ["composer", "drummer"]} for a music podcast).
     extra_type_keywords: dict[EntityType, list[str]] = Field(default_factory=dict)
-    # Wikidata refuses requests while its servers lag more than this many seconds.
-    # None never sends maxlag, so a slow server doesn't stop the run.
+    # Wikidata refuses requests while its servers lag more than this many seconds, and says
+    # how long to wait. Wikimedia asks bots to send it. None never sends it.
     maxlag: int | None = Field(default=5, ge=1, le=60)
     # Also search the fullest name seen in the transcripts, when it has more words than the
     # canonical label (for example "Thomas Aquinas" next to "Aquinas").

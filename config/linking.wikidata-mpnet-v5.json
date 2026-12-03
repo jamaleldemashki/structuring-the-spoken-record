@@ -12,7 +12,7 @@
   "top_k": 10,
   "request_timeout_seconds": 20,
   "request_delay_seconds": 0.25,
-  "retries": 3,
+  "retries": 6,
   "max_context_characters": 2400,
   "embedding_repo_id": "sentence-transformers/all-mpnet-base-v2",
   "embedding_revision": "12e86a3c702fc3c50205a8db88f0ec7c0b6b94a0",
@@ -28,7 +28,7 @@
   "minimum_margin": 0.1,
   "single_candidate_context_floor": 0.45,
   "single_token_person_context_floor": 0.3,
-  "maxlag": null,
+  "maxlag": 5,
   "popularity_weight": 0.2,
   "search_fullest_surface": true,
   "fulltext_instance_types": {

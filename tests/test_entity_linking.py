@@ -250,3 +250,56 @@ def test_item_details_are_cached_one_by_one_so_new_batches_reuse_them(tmp_path):
     retriever.details(["Q404"])
     assert Counting.asked[-1] == ["Q3"]
 
+
+
+def test_rate_limits_are_waited_out_as_the_server_asks(monkeypatch):
+    """429 and the maxlag error are retried after the wait the server names."""
+    import spoken_record.entity_linking as linking
+
+    class Response:
+        def __init__(self, status, payload=None, headers=None):
+            self.status_code, self.payload, self.headers = status, payload or {}, headers or {}
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(self.status_code)
+
+        def json(self):
+            return self.payload
+
+    answers = [Response(429, headers={"Retry-After": "7"}),
+               Response(200, {"error": {"code": "maxlag"}}, {"Retry-After": "300"}),
+               Response(503, headers={"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}),
+               Response(200, {"search": []})]
+    waits = []
+    monkeypatch.setattr(linking.time, "sleep", waits.append)
+    retriever = linking.WikidataRetriever(config(request_delay_seconds=0, retries=6))
+    monkeypatch.setattr(retriever.session, "get", lambda *args, **kwargs: answers.pop(0))
+    assert retriever._fetch({"action": "wbsearchentities"}) == {"search": []}
+    assert waits == [7, 60, 5]  # as asked, capped at a minute, five seconds for a date
+
+    # A server that keeps refusing still stops the run, with the reason.
+    answers[:] = [Response(429), Response(429)]
+    retriever = linking.WikidataRetriever(config(request_delay_seconds=0, retries=2))
+    monkeypatch.setattr(retriever.session, "get", lambda *args, **kwargs: answers.pop(0))
+    with pytest.raises(RuntimeError, match="after 2 attempts"):
+        retriever._fetch({})
+
+
+def test_maxlag_does_not_change_the_cache_key(tmp_path):
+    """Turning maxlag on must not make the cached Wikidata answers look new."""
+    from spoken_record.cache import Cache
+    from spoken_record.entity_linking import WikidataRetriever
+
+    class Counting(WikidataRetriever):
+        asked = 0
+
+        def _fetch(self, params):
+            Counting.asked += 1
+            return {"search": []}
+
+    cache = Cache(tmp_path / "wikidata.sqlite")
+    for maxlag in (None, 5):
+        retriever = Counting(config(request_delay_seconds=0, maxlag=maxlag), cache=cache)
+        retriever._get(retriever._with_maxlag({"action": "wbsearchentities", "search": "Plato"}))
+    assert Counting.asked == 1

@@ -50,7 +50,10 @@ transcript that changed since the audit stops the run with a message.
 
 `update` first brings the folder of every chosen episode in `data/episodes/hop/` up to date,
 then builds the corpus into `data/builds/<build-id>/` and the app data into
-`export/<build-id>-web/`. The progress is printed per episode and step. Without
+`export/<build-id>-web/`. The progress is printed per episode and step, and also written
+to `data/logs/<build-id>.log` as the run goes, so a run that stops halfway leaves a record.
+The seconds of every step are in `step_seconds` in the build manifest, and the seconds of
+every redone part in the entry of its episode. Without
 `--build-id` the build is named after the corpus and the time. A build is never
 overwritten, so use a new name for every build.
 
