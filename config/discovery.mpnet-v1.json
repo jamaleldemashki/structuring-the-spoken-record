@@ -7,6 +7,5 @@
   "batch_size": 8,
   "top_k": 3,
   "minimum_cosine": 0.60,
-  "minimum_jaccard": 0.05,
   "cross_episode_only": true
 }

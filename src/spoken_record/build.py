@@ -182,7 +182,7 @@ def build_records(root, corpus, setup, episodes, run_id, wikidata, model_cache, 
                 list(assignments), list(queue))
     exclusions = [{"transcript_version_id": tv, "char_start": start, "char_end": end, "review_status": "automatic"}
                   for tv, spans in sorted(boilerplate.items()) for start, end in spans]
-    _, _, _, connections, _ = compute_discovery(identity, exclusions, config, encode)
+    _, _, connections, _ = compute_discovery(identity, exclusions, config, encode)
 
     progress("enrich")
     config, _ = config_of(root, EnrichmentConfig, steps.enrich)

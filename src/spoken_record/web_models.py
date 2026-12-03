@@ -93,4 +93,4 @@ class WebExportConfig(BaseModel):
     # Predicates the graph keeps but the app does not show, because reading their evidence
     # found too many of them wrong. They stay in graph.json for inspection.
     hidden_predicates: list[str] = Field(default_factory=list)
-    discovery_method: Literal["mpnet_cosine", "shared_entity_jaccard"] = "mpnet_cosine"
+    discovery_method: Literal["mpnet_cosine"] = "mpnet_cosine"

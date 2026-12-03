@@ -6,8 +6,10 @@ running the model again.
 """
 
 import math
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
+
+import numpy as np
 
 from spoken_record.adapters.base import sha256, stable_id
 from spoken_record.discovery_models import DiscoveryConfig
@@ -147,62 +149,73 @@ def check_embeddings(inputs, embeddings, config):
             raise ValueError("discovery chunks omit tokens or exceed budget")
 
 
-def rank_connections(inputs, embeddings, config):
-    """Compare every eligible pair of passages from different episodes, with two rankings.
+def exact_cosine(left: list[float], right: list[float]) -> float:
+    """The score that is stored: summed in order, so it is the same on every machine."""
+    return max(-1., min(1., sum(x*y for x, y in zip(left, right, strict=True))))
+
+
+def rank_connections(inputs, embeddings, config, block_size: int = 512):
+    """The top-k most similar passages of other episodes for every passage.
 
     Top-k is taken per source passage, so the links are directed. Similar passages can still
-    take opposite views. The Jaccard baseline only uses named entities found in the passages.
-    Neither ranking changes any entity identities.
+    take opposite views, and a link never changes any entity identity.
+
+    All pairs are compared, but as matrix products on a block of passages at a time, so time
+    and memory stay small at the size of the whole archive. The matrix only finds the
+    candidates. The stored score is recomputed exactly for every candidate within a hair of
+    the k-th score, so ranks and ties come out as they would with the exact score everywhere.
     """
     ready = [r for r in inputs if r["status"] == "ready"]
     vectors = {r["passage_id"]: r["vector"] for r in embeddings}
-    scores, selected = [], []
-    same_episode = duplicates = 0
-    for source in ready:
-        candidates = {"mpnet_cosine": [], "shared_entity_jaccard": []}
-        for target in ready:
-            if source["passage_id"] == target["passage_id"]:
+    if not ready:
+        return [], {"passages": len(inputs), "ready_passages": 0, "failed": 0, "skipped_passages": len(inputs),
+                    "scored_directed_pairs": 0, "excluded_same_episode_pairs": 0, "excluded_duplicate_pairs": 0,
+                    "passages_with_exclusions": sum(bool(r["excluded_spans"]) for r in inputs),
+                    "multi_chunk_passages": 0, "mpnet_cosine_connections": 0, "mpnet_cosine_sources": 0}
+    matrix = np.array([vectors[r["passage_id"]] for r in ready], dtype=np.float64).reshape(len(ready), -1)
+    episode = np.unique([r["episode_id"] for r in ready], return_inverse=True)[1]
+    duplicate = np.unique([r["duplicate_key"] for r in ready], return_inverse=True)[1]
+    selected = []
+    for start in range(0, len(ready), block_size):
+        rows = slice(start, start + block_size)
+        similarity = matrix[rows] @ matrix.T
+        # Same episode (the passage itself included) and the same text elsewhere never count.
+        similarity[(episode[rows, None] == episode[None, :]) | (duplicate[rows, None] == duplicate[None, :])] = -np.inf
+        for offset, row in enumerate(similarity):
+            source = ready[start + offset]
+            allowed = int(np.isfinite(row).sum())
+            if not allowed:
                 continue
-            if source["episode_id"] == target["episode_id"]:
-                same_episode += 1
-                continue
-            if source["duplicate_key"] == target["duplicate_key"]:
-                duplicates += 1
-                continue
-            a, b = set(source["entity_mentions"]), set(target["entity_mentions"])
-            common = sorted(a & b)
-            cosine = max(-1., min(1., sum(x*y for x, y in zip(
-                vectors[source["passage_id"]], vectors[target["passage_id"]], strict=True))))
-            jaccard = len(common) / len(a | b) if a | b else 0.
-            for method, score in (("mpnet_cosine", cosine), ("shared_entity_jaccard", jaccard)):
-                candidates[method].append({"source_passage_id": source["passage_id"],
+            k = min(config.top_k, allowed)
+            kth = np.partition(row, len(row) - k)[len(row) - k]
+            near = np.flatnonzero(row >= kth - 1e-9)
+            ranked = sorted(((exact_cosine(vectors[source["passage_id"]], vectors[ready[j]["passage_id"]]),
+                              ready[j]) for j in near), key=lambda item: (-item[0], item[1]["passage_id"]))
+            shared = set(source["entity_mentions"])
+            for rank, (score, target) in enumerate(ranked[:config.top_k], 1):
+                if score < config.minimum_cosine:
+                    break
+                selected.append({"source_passage_id": source["passage_id"],
                     "target_passage_id": target["passage_id"], "source_episode_id": source["episode_id"],
-                    "target_episode_id": target["episode_id"], "method": method, "score": score,
-                    "shared_entity_ids": common, "source_input_sha256": source["input_sha256"],
-                    "target_input_sha256": target["input_sha256"]})
-        for method, rows in candidates.items():
-            floor = config.minimum_cosine if method == "mpnet_cosine" else config.minimum_jaccard
-            for rank, row in enumerate(sorted(rows, key=lambda r: (-r["score"], r["target_passage_id"])), 1):
-                row.update({"rank": rank, "decision": "below_threshold" if row["score"] < floor else
-                            "outside_top_k" if rank > config.top_k else "selected"})
-                scores.append(row)
-                if row["decision"] == "selected":
-                    selected.append({**row, "connection_id": stable_id("pc", method,
-                        row["source_passage_id"], row["target_passage_id"]), "status": "suggested"})
+                    "target_episode_id": target["episode_id"], "method": "mpnet_cosine", "score": score,
+                    "shared_entity_ids": sorted(shared & set(target["entity_mentions"])),
+                    "source_input_sha256": source["input_sha256"], "target_input_sha256": target["input_sha256"],
+                    "rank": rank, "decision": "selected", "status": "suggested",
+                    "connection_id": stable_id("pc", "mpnet_cosine", source["passage_id"], target["passage_id"])})
+    # Pair counts from group sizes, without listing the pairs.
+    pairs = len(ready) * (len(ready) - 1)
+    same_episode = sum(n * (n - 1) for n in Counter(r["episode_id"] for r in ready).values())
+    same_text = sum(n * (n - 1) for n in Counter(r["duplicate_key"] for r in ready).values())
+    same_both = sum(n * (n - 1) for n in Counter((r["duplicate_key"], r["episode_id"]) for r in ready).values())
+    duplicates = same_text - same_both
     counts = {"passages": len(inputs), "ready_passages": len(ready), "failed": 0,
-        "skipped_passages": len(inputs)-len(ready), "scored_directed_pairs": len(scores)//2,
+        "skipped_passages": len(inputs)-len(ready), "scored_directed_pairs": pairs - same_episode - duplicates,
         "excluded_same_episode_pairs": same_episode, "excluded_duplicate_pairs": duplicates,
         "passages_with_exclusions": sum(bool(r["excluded_spans"]) for r in inputs),
-        "multi_chunk_passages": sum(len(r["chunks"]) > 1 for r in embeddings)}
-    for method in ("mpnet_cosine", "shared_entity_jaccard"):
-        rows = [r for r in selected if r["method"] == method]
-        counts[f"{method}_connections"] = len(rows)
-        counts[f"{method}_sources"] = len({r["source_passage_id"] for r in rows})
-    mp = {(r["source_passage_id"], r["target_passage_id"]) for r in selected if r["method"] == "mpnet_cosine"}
-    shared = {(r["source_passage_id"], r["target_passage_id"]) for r in selected if r["method"] == "shared_entity_jaccard"}
-    counts.update({"common_selected_pairs": len(mp & shared), "mpnet_only_pairs": len(mp-shared),
-                   "jaccard_only_pairs": len(shared-mp)})
-    return scores, selected, counts
+        "multi_chunk_passages": sum(len(r["chunks"]) > 1 for r in embeddings),
+        "mpnet_cosine_connections": len(selected),
+        "mpnet_cosine_sources": len({r["source_passage_id"] for r in selected})}
+    return selected, counts
 
 
 def compute_discovery(records, exclusions, config, encode):
@@ -214,5 +227,5 @@ def compute_discovery(records, exclusions, config, encode):
     embeddings = [{**e, "passage_id": r["passage_id"], "input_sha256": r["input_sha256"]}
                   for r, e in zip(ready, encoded, strict=True)]
     check_embeddings(inputs, embeddings, config)
-    scores, connections, counts = rank_connections(inputs, embeddings, config)
-    return inputs, embeddings, scores, connections, counts
+    connections, counts = rank_connections(inputs, embeddings, config)
+    return inputs, embeddings, connections, counts

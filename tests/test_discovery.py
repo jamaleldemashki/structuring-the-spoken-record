@@ -1,9 +1,10 @@
 """Tests for passage discovery: source coverage, ranking and the evidence it keeps."""
 
+import numpy as np
 import pytest
 
-from spoken_record.discovery import (check_embeddings, compute_discovery, normalized, prepare_inputs,
-                                      rank_connections, token_ranges)
+from spoken_record.discovery import (check_embeddings, compute_discovery, exact_cosine, normalized,
+                                      prepare_inputs, rank_connections, token_ranges)
 from spoken_record.discovery_models import DiscoveryConfig
 from spoken_record.extraction_models import ExtractedMention
 from spoken_record.models import Episode, TranscriptVersion
@@ -104,23 +105,20 @@ def test_reviewed_exclusions_preserve_offsets_and_remove_affected_mentions():
     assert empty[0]["status"] == "empty_after_exclusions"
 
 
-def test_rankings_are_cross_episode_and_keep_methods_separate():
-    """Shared entities only feed the overlap baseline, they don't make topics the same."""
+def test_rankings_are_cross_episode_and_only_by_meaning():
+    """Shared entities are recorded on a link, but they don't make a link."""
     _, inputs, vectors = example()
-    scores, links, counts = rank_connections(inputs, vectors, config())
-    assert len(scores) == 4 and len(links) == 4
+    links, counts = rank_connections(inputs, vectors, config())
+    assert len(links) == 2 and counts["scored_directed_pairs"] == 2
     assert all(r["source_episode_id"] != r["target_episode_id"] for r in links)
-    assert all(r["status"] == "suggested" for r in links)
-    assert {r["method"] for r in links} == {"mpnet_cosine", "shared_entity_jaccard"}
-    assert counts["common_selected_pairs"] == 2
-    overlap = next(r for r in links if r["method"] == "shared_entity_jaccard")
-    assert len(overlap["shared_entity_ids"]) == 1  # Person shared; two local Concepts stay distinct.
-    assert overlap["score"] < 1.
+    assert all(r["status"] == "suggested" and r["method"] == "mpnet_cosine" for r in links)
+    assert len(links[0]["shared_entity_ids"]) == 1  # Person shared; two local Concepts stay distinct.
     inputs[1]["duplicate_key"] = inputs[0]["duplicate_key"]
-    assert rank_connections(inputs, vectors, config())[2]["excluded_duplicate_pairs"] == 2
-    assert rank_connections(inputs, vectors, config())[1] == []
+    assert rank_connections(inputs, vectors, config())[1]["excluded_duplicate_pairs"] == 2
+    assert rank_connections(inputs, vectors, config())[0] == []
     inputs[1]["episode_id"] = inputs[0]["episode_id"]
-    assert rank_connections(inputs, vectors, config())[2]["excluded_same_episode_pairs"] == 2
+    counts = rank_connections(inputs, vectors, config())[1]
+    assert counts["excluded_same_episode_pairs"] == 2 and counts["excluded_duplicate_pairs"] == 0
 
 
 def test_no_entity_overlap_can_still_have_embedding_suggestions_and_abstention():
@@ -128,21 +126,55 @@ def test_no_entity_overlap_can_still_have_embedding_suggestions_and_abstention()
     _, inputs, vectors = example()
     for row in inputs:
         row["entity_mentions"] = {}
-    links = rank_connections(inputs, vectors, config())[1]
-    assert len(links) == 2 and all(r["method"] == "mpnet_cosine" for r in links)
+    links = rank_connections(inputs, vectors, config())[0]
+    assert len(links) == 2 and all(r["shared_entity_ids"] == [] for r in links)
     vectors[1]["vector"] = [0., 1.] + [0.]*766
-    assert rank_connections(inputs, vectors, config())[1] == []
+    assert rank_connections(inputs, vectors, config())[0] == []
 
 
 def test_top_k_ties_use_stable_target_ids():
-    """Exactly k per source in any input order, and the rejected ranks are kept."""
+    """Exactly k per source in any input order."""
     _, inputs, vectors = example()
     inputs.append({**inputs[1], "passage_id": "p-third", "episode_id": "e3", "duplicate_key": "third"})
     vectors.append({**vectors[1], "passage_id": "p-third"})
-    scores, links, _ = rank_connections(inputs, vectors, config(top_k=1))
-    chosen = [r for r in links if r["source_passage_id"] == "p-e1" and r["method"] == "mpnet_cosine"]
-    assert chosen[0]["target_passage_id"] == "p-e2"
-    assert any(r["decision"] == "outside_top_k" for r in scores)
+    links, _ = rank_connections(inputs, vectors, config(top_k=1))
+    chosen = [r for r in links if r["source_passage_id"] == "p-e1"]
+    assert [r["target_passage_id"] for r in chosen] == ["p-e2"]
+
+
+def naive_ranking(inputs, vectors, config):
+    """The old way: every pair scored in Python, sorted, top k kept."""
+    ready = [r for r in inputs if r["status"] == "ready"]
+    by_id = {r["passage_id"]: r["vector"] for r in vectors}
+    result = []
+    for source in ready:
+        rows = sorted(((exact_cosine(by_id[source["passage_id"]], by_id[t["passage_id"]]), t["passage_id"])
+                       for t in ready if t["episode_id"] != source["episode_id"]
+                       and t["duplicate_key"] != source["duplicate_key"]), key=lambda r: (-r[0], r[1]))
+        result += [(source["passage_id"], target, score, rank) for rank, (score, target) in enumerate(rows, 1)
+                   if rank <= config.top_k and score >= config.minimum_cosine]
+    return result
+
+
+def test_block_ranking_matches_every_pair_in_python():
+    """Blocks smaller than the input, ties, duplicates and passages of one episode."""
+    random = np.random.default_rng(7)
+    raw = random.normal(size=(60, 768))
+    raw[10] = raw[11] = raw[12]  # exact ties between targets
+    raw[20:30] = raw[0] + random.normal(scale=.1, size=(10, 768))  # a cluster above the floor
+    inputs, vectors = [], []
+    for i, row in enumerate(raw):
+        vector = normalized(row.tolist())
+        inputs.append({"passage_id": f"p{i:02d}", "episode_id": f"e{i % 7}", "status": "ready",
+                       "duplicate_key": "same" if i in (3, 40) else f"k{i}", "entity_mentions": {},
+                       "input_sha256": f"h{i}", "excluded_spans": []})
+        vectors.append({"passage_id": f"p{i:02d}", "vector": vector, "chunks": [{}]})
+    for settings in (config(top_k=3, minimum_cosine=-1.), config(top_k=2), config(top_k=5, minimum_cosine=.3)):
+        links, counts = rank_connections(inputs, vectors, settings, block_size=8)
+        assert [(r["source_passage_id"], r["target_passage_id"], r["score"], r["rank"]) for r in links] \
+            == naive_ranking(inputs, vectors, settings)
+    assert counts["scored_directed_pairs"] == sum(
+        1 for s in inputs for t in inputs if s["episode_id"] != t["episode_id"] and s["duplicate_key"] != t["duplicate_key"])
 
 
 def test_a_model_failure_stops_discovery_instead_of_finding_nothing():
@@ -151,6 +183,6 @@ def test_a_model_failure_stops_discovery_instead_of_finding_nothing():
         raise RuntimeError("model failed")
     with pytest.raises(RuntimeError, match="model failed"):
         compute_discovery(navigation_records(), [], config(), fail)
-    _, _, _, connections, counts = compute_discovery(
+    _, _, connections, counts = compute_discovery(
         navigation_records(), [], config(), FakeEncoder(None, config()).encode)
-    assert counts["mpnet_cosine_connections"] == 2 and len(connections) == 4
+    assert counts["mpnet_cosine_connections"] == 2 and len(connections) == 2

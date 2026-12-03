@@ -7,7 +7,7 @@ name = "spoken-record"
 version = "0.14.0"
 description = "Passage-grounded exploration of podcast transcripts"
 requires-python = ">=3.11,<3.13"
-dependencies = ["pydantic>=2.7,<3", "spacy>=3.8,<3.9"]
+dependencies = ["numpy>=1.26,<3", "pydantic>=2.7,<3", "spacy>=3.8,<3.9"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<9"]

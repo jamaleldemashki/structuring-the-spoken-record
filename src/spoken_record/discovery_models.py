@@ -21,6 +21,5 @@ class DiscoveryConfig(BaseModel):
     pooling: Literal["token-weighted-mean-of-normalized-chunks"] = "token-weighted-mean-of-normalized-chunks"
     top_k: int = Field(default=3, ge=1, le=20)
     minimum_cosine: float = Field(default=.60, ge=-1, le=1)
-    minimum_jaccard: float = Field(default=.05, gt=0, le=1)
     cross_episode_only: Literal[True] = True
 

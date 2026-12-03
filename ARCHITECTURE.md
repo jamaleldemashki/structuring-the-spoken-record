@@ -142,7 +142,7 @@ shows them:
 | `nodes` | one per corpus entity: names, type, Wikidata item and link status, how it was merged, every mention (passage and range) outside boilerplate, the number of mentions in boilerplate, whether it is a generic term, and for linked people the lifespan, occupations and image file |
 | `relations` | every relation GLiREL found between two entities: the NLI decision (supported, contradicted, abstain) and every piece of evidence with its own score, NLI result and whether it lies in boilerplate |
 | `co_occurrence` | every pair of entities named in the same passages, with the passages and the PMI |
-| `related` | related passages in other episodes, from both ranking methods |
+| `related` | related passages in other episodes, the top three by meaning (MPNet cosine) |
 | `boilerplate` | the sentences that were not used as evidence |
 
 So the graph also keeps what the app does not show, such as the relations the NLI check
@@ -432,8 +432,9 @@ stay apart from a handful of episodes up to several hundred.
 - Concepts and periods merge across episodes by exact name only. Related concepts ("soul",
   "rational soul") stay separate nodes.
 - Transcription errors in names ("Kilward B") are not merged automatically.
-- Related passages compare every passage with every other one. That is fine for the whole
-  archive (about 50,000 passages), but not far beyond.
+- Related passages compare every passage with every other one, as matrix products on blocks
+  of 512 passages. At the size of the whole archive (about 13,600 passages) that takes a few
+  seconds. Far beyond it, an index of nearest neighbours would be needed.
 - The linker's built-in keyword list per type is kept general ("person", "book", "city").
   Words of one subject, like "philosopher" or "treatise", come from `extra_type_keywords` in
   the linking settings of that podcast.

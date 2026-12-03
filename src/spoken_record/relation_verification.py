@@ -4,6 +4,7 @@ This stage can't add triples, merge identities, guess speakers or change the sou
 It tests both directions and abstains when the support is too weak.
 """
 
+from collections import defaultdict
 from pathlib import Path
 
 from spoken_record.adapters.base import sha256
@@ -125,11 +126,15 @@ def verify_evidence(row, backend: EvidenceVerifier | None, config):
 def aggregate(run_id, candidates, assertions, evidence):
     """Hold back conflicting assertions. Promoted triples keep only their supported evidence."""
     by_candidate = {row.candidate_id: row for row in evidence}
+    # Grouped once by triple. Scanning all candidates for every assertion grows with the
+    # square of the archive. The candidates keep their order inside a group.
+    by_triple = defaultdict(list)
+    for row in candidates:
+        by_triple[(row.head_corpus_entity_id, row.canonical_predicate, row.tail_corpus_entity_id)].append(row)
     decisions, retained = [], []
     for assertion in assertions:
-        matching = [row for row in candidates if (row.head_corpus_entity_id, row.canonical_predicate,
-            row.tail_corpus_entity_id) == (assertion.subject_corpus_entity_id, assertion.predicate,
-                                          assertion.object_corpus_entity_id)]
+        matching = by_triple.get((assertion.subject_corpus_entity_id, assertion.predicate,
+                                  assertion.object_corpus_entity_id), [])
         supported = [row for row in matching if by_candidate[row.candidate_id].decision == "supported"]
         contradicted = [row.candidate_id for row in matching if by_candidate[row.candidate_id].decision == "contradicted"]
         if supported and contradicted:
