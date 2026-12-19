@@ -1,0 +1,7 @@
+{
+  "note": "Which item an ambiguous task label means, for scripts/validate_tasks.py --pins. Kept apart from research.cycle3.json, which is deployed as the study configuration and is not edited. A pin only identifies the item a task already names; it changes no task, wording or scoring. Ids are stable across builds of the same corpus; a build without the id makes the check fail, which is the intended signal to look again.",
+  "pins": {
+    "Bonaventure": {"id": "ce-ec277a6357511e94b84dbdc1", "type": "Person"},
+    "Hildegard of Bingen": {"type": "Person"}
+  }
+}
