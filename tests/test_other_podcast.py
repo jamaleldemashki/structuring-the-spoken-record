@@ -61,3 +61,55 @@ def test_second_podcast_runs_every_step_to_the_web_app(other_podcast):
     assert (episode["code"], episode["title"], episode["series"]) == ("Season 2 7", "Clocks at Sea", "Season 2")
     assert episode["audio_url"] == "https://example.org/longitude/ep07.mp3"
     assert data["summary.json"]["episodes"] == 1 and data["summary.json"]["relation_edges"] >= 1
+
+
+def test_a_language_corrected_in_the_metadata_redoes_the_passages_and_what_follows(other_podcast):
+    root = other_podcast
+    meta = json.loads((root / "episodes.jsonl").read_text())
+    (root / "episodes.jsonl").write_text(json.dumps({**meta, "language": "en"}) + "\n")
+    update(root, "corpus.json", "Season 2 7", "english", loaders=loaders(), progress=quiet)
+    calls = {}
+    again = update(root, "corpus.json", "Season 2 7", "again", loaders=loaders(calls), progress=quiet)
+    assert [row["redone"] for row in json.loads((again / "manifest.json").read_bytes())["episodes"]] == [[]]
+    # The transcript is the same; only the metadata names another language. Sentences are split
+    # only for English, so the passages differ, and so does everything computed from them.
+    (root / "episodes.jsonl").write_text(json.dumps({**meta, "language": "de"}) + "\n")
+    build = update(root, "corpus.json", "Season 2 7", "german", loaders=loaders(calls), progress=quiet)
+    [row] = json.loads((build / "manifest.json").read_bytes())["episodes"]
+    assert row["redone"] == ["source", "passages", "mentions", "graph", "embeddings"]
+    folder = root / row["folder"]
+    passages = [json.loads(line) for line in (folder / "passages.jsonl").read_text().splitlines()]
+    from spoken_record.passages import passage_fingerprint
+    from spoken_record.passage_models import SegmentationConfig
+    steps = load_corpus(root, "corpus.json")[0].steps
+    config = SegmentationConfig.model_validate_json((root / steps.segment).read_bytes())
+    assert {p["segmentation_fingerprint"] for p in passages} == {passage_fingerprint(config, "de")}
+
+
+def test_folders_keyed_before_the_language_was_part_of_the_key_are_kept(other_podcast, monkeypatch):
+    """Folders written before 2026-12-19 have passage keys without the language. When their
+    passages were made for the language the episode has now, nothing is redone: the keys are
+    rewritten, the files stay, and the older build can still check its folders."""
+    from spoken_record import episodes
+    from spoken_record.validate import validate_build
+    root = other_podcast
+    real = episodes.keys
+    monkeypatch.setattr(episodes, "keys", lambda root, corpus, setup, source, version, segmentation=None:
+                        real(root, corpus, setup, source, version))           # the formula before the change
+    first = update(root, "corpus.json", "Season 2 7", "first", loaders=loaders(), progress=quiet)
+    monkeypatch.setattr(episodes, "keys", real)
+    [row] = json.loads((first / "manifest.json").read_bytes())["episodes"]
+    folder = root / row["folder"]
+    before = json.loads((folder / "manifest.json").read_bytes())["parts"]
+    files = {p.name: p.read_bytes() for p in folder.iterdir() if p.name != "manifest.json"}
+    calls = {}
+    second = update(root, "corpus.json", "Season 2 7", "second", loaders=loaders(calls), progress=quiet)
+    [row] = json.loads((second / "manifest.json").read_bytes())["episodes"]
+    assert row["redone"] == [] and row["keys_adopted"] == ["passages", "mentions", "graph", "embeddings"]
+    assert "gliner" not in calls and "passage_encoder" not in calls
+    assert files == {p.name: p.read_bytes() for p in folder.iterdir() if p.name != "manifest.json"}
+    after = json.loads((folder / "manifest.json").read_bytes())["parts"]
+    assert after["passages"]["key"] != before["passages"]["key"] and after["coreference"] == before["coreference"]
+    report = validate_build(root, first)
+    assert not report["skipped"], report["skipped"]
+    assert any("graph" in check for check in report["checks"]), report["checks"]

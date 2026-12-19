@@ -17,6 +17,7 @@ from spoken_record.backends import RelationBackend
 from spoken_record.adapters.base import stable_id
 from spoken_record.coreference_models import CoreferenceLink
 from spoken_record.extraction_models import ExtractedMention
+from spoken_record.indexes import MentionIndex
 from spoken_record.passage_models import Passage
 from spoken_record.relation_models import (CooccurrenceEdge, RelationAssertion, RelationCandidate,
                                            RelationEvidence, RelationExtractionConfig,
@@ -41,8 +42,11 @@ class RelationEndpoint:
     char_end: int
 
 
-def passage_mentions(passage: Passage, mentions: list[ExtractedMention]) -> list[ExtractedMention]:
-    """Mentions that lie completely inside one passage."""
+def passage_mentions(passage: Passage, mentions: list[ExtractedMention] | MentionIndex) -> list[ExtractedMention]:
+    """Mentions that lie completely inside one passage, in (start, end, id) order. Given an index,
+    a lookup instead of a pass over every mention."""
+    if isinstance(mentions, MentionIndex):
+        return mentions.in_passage(passage)
     return sorted((mention for mention in mentions if mention.episode_id == passage.episode_id
                    and passage.char_start <= mention.char_start
                    and mention.char_end <= passage.char_end),
@@ -275,10 +279,11 @@ def build_cooccurrence(run_id: str, passages: list[Passage], mentions: list[Extr
                        assignments: list[MentionAssignment]) -> tuple[CooccurrenceEdge, ...]:
     """Undirected co-occurrence pairs with the passages they come from."""
     assignment_by_mention = {row.mention_id: row for row in assignments}
+    index = MentionIndex(mentions)
     evidence = defaultdict(set)
     for passage in passages:
         entity_ids = sorted({assignment_by_mention[mention.mention_id].corpus_entity_id
-                             for mention in passage_mentions(passage, mentions)})
+                             for mention in passage_mentions(passage, index)})
         for left, right in itertools.combinations(entity_ids, 2):
             evidence[(left, right)].add(passage.passage_id)
     return tuple(CooccurrenceEdge(created_by_run_id=run_id,

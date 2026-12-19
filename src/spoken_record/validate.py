@@ -123,9 +123,20 @@ def validate_build(root: Path, build: Path) -> dict:
     setup = IngestSetup(root, corpus.model_dump(), corpus_path)
     selection = json.loads((build / "selection.json").read_bytes())["episodes"]
     folders = [episode_dir(root, corpus.corpus_id, setup, row["source_path"]) for row in selection]
+    from spoken_record.episodes import with_old_keys
+
+    def unchanged(folder, recorded):
+        if not (folder / "manifest.json").is_file():
+            return False
+        manifest = json.loads((folder / "manifest.json").read_bytes())
+        if sha256(json.dumps(manifest, sort_keys=True).encode()) == recorded:
+            return True
+        # A later build may only have renamed the keys (episodes.adopt_keys); the files are the same.
+        earlier = with_old_keys(root, corpus, setup, {**manifest, "_folder": folder})
+        return earlier is not None and sha256(json.dumps(earlier, sort_keys=True).encode()) == recorded
+
     changed = [row["code"] or row["source_path"] for row, folder in zip(selection, folders)
-               if not (folder / "manifest.json").is_file() or sha256(json.dumps(json.loads(
-                   (folder / "manifest.json").read_bytes()), sort_keys=True).encode()) != row["episode_folder_sha256"]]
+               if not unchanged(folder, row["episode_folder_sha256"])]
     if changed:
         report["skipped"].append("graph.json not rebuilt: a later build updated the episode folders of "
                                  + ", ".join(changed[:5]) + (" and more" if len(changed) > 5 else ""))

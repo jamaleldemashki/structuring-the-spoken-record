@@ -32,10 +32,10 @@ def view_encoder(cached):
     return lambda texts: [item["vector"] for item in cached.encode(list(texts))]
 
 
-def view_files(data: dict, config: ViewsConfig, encode) -> dict[str, bytes]:
+def view_files(data: dict, config: ViewsConfig, encode, memo=None) -> dict[str, bytes]:
     """The views as app data files, written the same way as the rest of the app data."""
     from spoken_record.web_export import encode as encode_json
-    return {name: encode_json(value) for name, value in build_views(data, config, encode).items()}
+    return {name: encode_json(value) for name, value in build_views(data, config, encode, memo).items()}
 
 
 def read_app_data(files: dict[str, bytes]) -> dict:
@@ -67,7 +67,7 @@ def refresh_export(root, corpus_name: str, export) -> dict:
         cached = CachedEncoder(cache, "mpnet-passage", {"repo_id": discovery.repo_id, "revision": discovery.revision,
                                "max_tokens": discovery.max_tokens, "batch_size": discovery.batch_size},
                                lambda: PassageEncoder(root, discovery))
-        files = view_files(data, config, view_encoder(cached))
+        files = view_files(data, config, view_encoder(cached), cache)
     finally:
         cache.close()
     for name, content in files.items():
@@ -82,8 +82,9 @@ def refresh_export(root, corpus_name: str, export) -> dict:
 FILES = ("centuries.json", "genealogy.json", "fingerprints.json", "concepts-in-time.json", "atlas.json", "table.json")
 
 
-def build_views(data: dict, config: ViewsConfig, encode) -> dict:
-    """The views' data by file name. `data` holds the parsed app data files."""
+def build_views(data: dict, config: ViewsConfig, encode, memo=None) -> dict:
+    """The views' data by file name. `data` holds the parsed app data files; `memo`, the model
+    cache, keeps results that cost much and depend only on their input (views/centrality.py)."""
     def vectors(texts):
         return unit(np.asarray(encode(texts), dtype=float)) if texts else np.zeros((0, 1))
 
@@ -92,7 +93,8 @@ def build_views(data: dict, config: ViewsConfig, encode) -> dict:
     history, dated = concepts_in_time(archive, config.history, vectors, concept["area"])
     passage_vectors = dict(zip((p["id"] for p in archive.passages), vectors([p["text"] for p in archive.passages]), strict=True))
     labels = {a.key: a.label for a in config.areas.areas}
-    terrain = atlas(archive, config.atlas, concept["area"], labels, concept["names"], passage_vectors, dated["placed"], dated["schools"])
+    terrain = atlas(archive, config.atlas, concept["area"], labels, concept["names"], passage_vectors, dated["placed"], dated["schools"],
+                    memo)
     # The views name each other's categories: the atlas filters by period, concepts in time by area.
     terrain["periods"] = [p["label"] for p in history["periods"]]
     history["area_labels"] = labels

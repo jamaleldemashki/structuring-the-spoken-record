@@ -21,6 +21,17 @@ few blocks the smallest possible p is large, and the test says so ("blocks_a", "
 Hundreds of tests are run, so each p and control p also gets a q-value (Benjamini-Hochberg over
 all tests of the view), and the app judges by the q-values. Neither is the probability that the
 wording differs.
+
+Computation (2026-12-19). The permutations and control draws are taken from the generator in the
+same order as before, one test after the other; only the arithmetic is batched. A side's mean is
+the sum of its blocks' vector sums divided by its number of sentences, so one matrix product gives
+the distances of all permutations of a test. The observed split is computed the same way, so a
+permutation that deals the blocks exactly as observed gives exactly the observed distance and
+counts, as it should (the mirror split too, when both sides have equally many blocks); before,
+such a draw could fall either side of the observed value by rounding, depending on the order its
+rows were summed in. This matters where a test has few blocks and the same split recurs many
+times: 139 of 612 p-values of the HoP 101-350 build rose (docs/quality/phase-1-performance-
+2026-12-19.md). Control samples are summed through a selection matrix in bounded batches.
 """
 
 from collections import Counter, defaultdict
@@ -61,6 +72,75 @@ def main_period(weight: dict) -> int:
 def distance(x, y) -> float:
     a, b = x.mean(0), y.mean(0)
     return 1 - float(a @ b / np.linalg.norm(a) / np.linalg.norm(b))
+
+
+def distances(left_sums, left_counts, right_sums, right_counts) -> np.ndarray:
+    """Cosine distances between the means of many pairs of sides, one per row."""
+    a = left_sums / left_counts[:, None]
+    b = right_sums / right_counts[:, None]
+    # One product of the norms, so swapping the sides gives the same value to the last bit.
+    return 1 - np.einsum("ij,ij->i", a, b) / (np.linalg.norm(a, axis=1) * np.linalg.norm(b, axis=1))
+
+
+def permutation_hits(both: np.ndarray, blocks: list[list[int]], first: int, permutations: int, rng) -> int:
+    """How many block permutations give a distance at least the observed one.
+
+    Draws ``permutations`` orders from ``rng`` exactly as the loop it replaces did, then compares
+    all of them in one product of the 0/1 block choice matrix with the blocks' vector sums. Both
+    sides are summed the same way, so a draw that deals the observed split, or its mirror when the
+    sides have equally many blocks, gives exactly the observed distance and counts as at least it.
+    """
+    sums = np.array([both[block].sum(0) for block in blocks])
+    counts = np.array([len(block) for block in blocks], dtype=float)
+    choice = np.zeros((permutations + 1, len(blocks)))
+    choice[0, :first] = 1                                  # row 0: the observed split
+    for row in range(1, permutations + 1):
+        choice[row, rng.permutation(len(blocks))[:first]] = 1
+    found = distances(choice @ sums, choice @ counts, (1 - choice) @ sums, (1 - choice) @ counts)
+    return int((found[1:] >= found[0]).sum())
+
+
+CONTROL_BATCH_VALUES = 4_000_000   # selection matrix entries per batch, about 32 MB of floats
+
+
+def control_hits(others_a: np.ndarray, size_a: int, others_b: np.ndarray, size_b: int, controls: int,
+                 observed: float, rng) -> int:
+    """How many random samples of other concepts' sentences, as many per period as the concept has,
+    differ at least as much as the concept's own sentences. Draws from ``rng`` exactly as the loop
+    it replaces did: for each control, the sample of the first period, then of the second."""
+    picks_a, picks_b = [], []
+    for _ in range(controls):
+        picks_a.append(rng.choice(len(others_a), size_a, replace=False))
+        picks_b.append(rng.choice(len(others_b), size_b, replace=False))
+    more = 0
+    for start, end, sums_a, sums_b in control_sums(others_a, picks_a, others_b, picks_b):
+        found = distances(sums_a, np.full(end - start, float(size_a)), sums_b, np.full(end - start, float(size_b)))
+        more += int((found >= observed).sum())
+    return more
+
+
+def selected_sums(others: np.ndarray, picks: list) -> np.ndarray:
+    """Sum of the chosen rows, one sum per pick: through a sparse selection matrix when the picks
+    are a small part of the rows (under 1 in 40, measured on M1), else a dense one, which BLAS
+    multiplies faster."""
+    from scipy.sparse import csr_matrix
+    size = len(picks[0])
+    if size * 40 <= len(others):
+        rows = csr_matrix((np.ones(len(picks) * size), np.concatenate(picks), np.arange(0, len(picks) * size + 1, size)),
+                          shape=(len(picks), len(others)))
+        return rows @ others
+    rows = np.zeros((len(picks), len(others)))
+    for r, pick in enumerate(picks):
+        rows[r, pick] = 1
+    return rows @ others
+
+
+def control_sums(others_a, picks_a, others_b, picks_b):
+    """Sums of the control samples of both periods, in batches of bounded size."""
+    step = max(1, CONTROL_BATCH_VALUES // max(len(others_a), len(others_b)))
+    for start in range(0, len(picks_a), step):
+        end = min(len(picks_a), start + step)
+        yield start, end, selected_sums(others_a, picks_a[start:end]), selected_sums(others_b, picks_b[start:end])
 
 
 def benjamini_hochberg(values: list[float | None]) -> list[float | None]:
@@ -133,19 +213,12 @@ def concepts_in_time(archive: Archive, config: HistoryConfig, encode, area: dict
                 blocks = blocks_of(per[a], archive, config.permutation_unit) + \
                     [[len(A) + i for i in block] for block in blocks_of(per[b], archive, config.permutation_unit)]
                 first = len(blocks_of(per[a], archive, config.permutation_unit))
-                hits = 0
-                for _ in range(config.permutations):
-                    order = rng.permutation(len(blocks))
-                    left = [i for k in order[:first] for i in blocks[k]]
-                    right = [i for k in order[first:] for i in blocks[k]]
-                    hits += distance(both[left], both[right]) >= observed
+                hits = permutation_hits(both, blocks, first, config.permutations, rng)
                 others_a = np.array([v for c, v in pool[a] if c != t])
                 others_b = np.array([v for c, v in pool[b] if c != t])
                 control = None
                 if len(others_a) >= len(A) and len(others_b) >= len(B):
-                    more = sum(distance(others_a[rng.choice(len(others_a), len(A), replace=False)],
-                                        others_b[rng.choice(len(others_b), len(B), replace=False)]) >= observed
-                               for _ in range(config.controls))
+                    more = control_hits(others_a, len(A), others_b, len(B), config.controls, observed, rng)
                     control = rounded((more + 1) / (config.controls + 1), 4)
                 episodes_a = {archive.passage[x[0]]["episode_id"] for x in per[a]}
                 episodes_b = {archive.passage[x[0]]["episode_id"] for x in per[b]}

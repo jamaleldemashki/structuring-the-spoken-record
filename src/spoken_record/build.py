@@ -260,7 +260,7 @@ def build_records(root, corpus, setup, episodes, run_id, wikidata, model_cache, 
         from spoken_record.views import read_app_data, view_encoder, view_files
         from spoken_record.views_models import ViewsConfig
         config, _ = config_of(root, ViewsConfig, steps.views)
-        web_files.update(view_files(read_app_data(web_files), config, view_encoder(fresh)))
+        web_files.update(view_files(read_app_data(web_files), config, view_encoder(fresh), model_cache))
     from spoken_record.web_export import split_large
     web_files = split_large(web_files)
 

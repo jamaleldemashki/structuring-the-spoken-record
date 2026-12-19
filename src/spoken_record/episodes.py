@@ -130,9 +130,15 @@ class Models:
 
 
 def keys(root: Path, corpus: CorpusConfig, setup: IngestSetup, source_sha256: str,
-         transcript_version_id: str | None) -> dict[str, str]:
+         transcript_version_id: str | None, segmentation: str | None = None) -> dict[str, str]:
     """The key of every part. The model parts are keyed by the transcript version, so a
-    change in the metadata alone (a corrected title) does not rerun any model."""
+    change in the metadata alone (a corrected title) does not rerun any model.
+
+    ``segmentation`` is the passage fingerprint (passages.passage_fingerprint): the passage
+    settings, the episode's language, the algorithm and the spaCy version. The language can come
+    from the metadata, outside the transcript version, and decides whether sentences are split, so
+    it belongs in the key. Without it, as before 2026-12-19, the keys are those of older folders,
+    which ``adopt_keys`` brings up to date."""
     from spoken_record.coreference_models import CoreferenceConfig
     from spoken_record.discovery_models import DiscoveryConfig
     from spoken_record.extraction import load_configuration
@@ -146,7 +152,7 @@ def keys(root: Path, corpus: CorpusConfig, setup: IngestSetup, source_sha256: st
     if transcript_version_id is None:
         return result
     passages = Cache.key("passages", VERSION["passages"], transcript_version_id,
-                         config_hash(root, corpus.steps.segment))
+                         config_hash(root, corpus.steps.segment), *([segmentation] if segmentation else []))
     extraction, labels, _, _ = load_configuration(root, corpus.steps.extract)
     coreference = CoreferenceConfig.model_validate_json(workspace_path(root, corpus.steps.coreference).read_bytes())
     discovery = DiscoveryConfig.model_validate_json(workspace_path(root, corpus.steps.discover).read_bytes())
@@ -172,6 +178,59 @@ def keys(root: Path, corpus: CorpusConfig, setup: IngestSetup, source_sha256: st
                                  "max_tokens": discovery.max_tokens, "batch_size": discovery.batch_size}),
     })
     return result
+
+
+# Parts whose keys follow from the passage key; coreference reads the whole transcript instead.
+FROM_PASSAGES = ("passages", "mentions", "graph", "embeddings")
+
+
+def adopt_keys(folder: Path, manifest: dict, old: dict, new: dict, segmentation: str) -> list[str]:
+    """Rewrite the keys of a folder made before the passage key named the segmentation.
+
+    A part is adopted only when its stored key is exactly the old one, its files are intact, and
+    the stored passages carry the fingerprint the new key names: then the files are what the new
+    key describes, and redoing them would give the same bytes. Anything else is left to be redone.
+    """
+    entry = manifest.get("parts", {}).get("passages")
+    if not entry or not part_is_current(folder, manifest, "passages", old["passages"]):
+        return []
+    stored = {row.get("segmentation_fingerprint") for row in read_jsonl(folder / "passages.jsonl")}
+    if stored != {segmentation}:
+        return []
+    adopted = []
+    for part in FROM_PASSAGES:
+        if part_is_current(folder, manifest, part, old[part]):
+            manifest["parts"][part]["key"] = new[part]
+            adopted.append(part)
+    return adopted
+
+
+def with_old_keys(root: Path, corpus: CorpusConfig, setup: IngestSetup, manifest: dict) -> dict | None:
+    """The manifest as it was before ``adopt_keys`` rewrote its keys, or None when there is no
+    such earlier form. Lets a build made before the rewrite still check that its episode folders
+    are unchanged (validate.py): the files are the same, only the keys were renamed."""
+    from spoken_record.passages import passage_fingerprint
+    if "transcript_version_id" not in manifest or "passages" not in manifest.get("parts", {}):
+        return None
+    folder_passages = manifest.get("_folder")
+    config = SegmentationConfig.model_validate_json(workspace_path(root, corpus.steps.segment).read_bytes())
+    stored = {row.get("segmentation_fingerprint") for row in read_jsonl(folder_passages / "passages.jsonl")} \
+        if folder_passages else set()
+    if len(stored) != 1:
+        return None
+    [segmentation] = stored
+    if segmentation != passage_fingerprint(config, json.loads((folder_passages / "episode.json").read_bytes())["language"]):
+        return None
+    old = keys(root, corpus, setup, manifest["source_sha256"], manifest["transcript_version_id"])
+    new = keys(root, corpus, setup, manifest["source_sha256"], manifest["transcript_version_id"], segmentation)
+    earlier = json.loads(json.dumps({k: v for k, v in manifest.items() if k != "_folder"}))
+    changed = False
+    for part in FROM_PASSAGES:
+        entry = earlier["parts"].get(part)
+        if entry and entry["key"] == new[part]:
+            entry["key"] = old[part]
+            changed = True
+    return earlier if changed else None
 
 
 def update_episode(root: Path, corpus: CorpusConfig, setup: IngestSetup, selected: SelectedEpisode,
@@ -204,12 +263,16 @@ def update_episode(root: Path, corpus: CorpusConfig, setup: IngestSetup, selecte
     manifest.update({"episode_id": bundle.episode.episode_id, "source_path": selected.source_path,
                      "source_sha256": source_sha256,
                      "transcript_version_id": bundle.transcript.transcript_version_id})
-    part_keys = keys(root, corpus, setup, source_sha256, bundle.transcript.transcript_version_id)
+    config = SegmentationConfig.model_validate_json(workspace_path(root, corpus.steps.segment).read_bytes())
+    from spoken_record.passages import passage_fingerprint
+    segmentation = passage_fingerprint(config, bundle.episode.language)
+    part_keys = keys(root, corpus, setup, source_sha256, bundle.transcript.transcript_version_id, segmentation)
+    adopted = adopt_keys(folder, manifest, keys(root, corpus, setup, source_sha256, bundle.transcript.transcript_version_id),
+                         part_keys, segmentation)
 
     started = perf_counter()
     if not part_is_current(folder, manifest, "passages", part_keys["passages"]):
         from spoken_record.passages import build_passages, check_passages
-        config = SegmentationConfig.model_validate_json(workspace_path(root, corpus.steps.segment).read_bytes())
         built = build_passages(bundle, config, RUN_ID)
         check_passages(bundle, built)
         manifest["parts"]["passages"] = {"key": part_keys["passages"], "files": write_part(folder, {
@@ -256,8 +319,11 @@ def update_episode(root: Path, corpus: CorpusConfig, setup: IngestSetup, selecte
         seconds["embeddings"] = round(perf_counter() - started, 3)
 
     dump_json_replace(manifest_path, manifest)
-    return {"source_path": selected.source_path, "folder": str(folder.relative_to(root)), "redone": redone,
-            "seconds": seconds}
+    result = {"source_path": selected.source_path, "folder": str(folder.relative_to(root)), "redone": redone,
+              "seconds": seconds}
+    if adopted:
+        result["keys_adopted"] = adopted
+    return result
 
 
 def dump_json_replace(path: Path, value: dict) -> None:

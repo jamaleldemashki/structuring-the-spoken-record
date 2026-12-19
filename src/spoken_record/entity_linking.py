@@ -437,6 +437,20 @@ def dot(left: list[float], right: list[float]) -> float:
     return min(1.0, max(0.0, math.fsum(a * b for a, b in zip(left, right))))
 
 
+ROWS = 2048   # vector pairs multiplied at once in ``dots``: 2048 x 768 x 8 bytes, about 12 MB
+
+
+def dots(lefts: list, rights: list) -> list[float]:
+    """``dot`` of many pairs: the products elementwise in NumPy, which rounds each exactly as
+    Python does, then the same exactly rounded sum (math.fsum), so every value is the same."""
+    import numpy as np
+    out = []
+    for start in range(0, len(lefts), ROWS):
+        products = np.asarray(lefts[start:start + ROWS], dtype=float) * np.asarray(rights[start:start + ROWS], dtype=float)
+        out.extend(min(1.0, max(0.0, math.fsum(row))) for row in products.tolist())
+    return out
+
+
 def score_candidates(run_id: str, entities: list[CorpusEntity], raw: dict[str, list[dict]],
                      contexts: dict[str, str], config: EntityLinkingConfig,
                      encoder: TextEncoder) -> tuple[WikidataCandidate, ...]:
@@ -463,10 +477,10 @@ def score_candidates(run_id: str, entities: list[CorpusEntity], raw: dict[str, l
         popularity_by_pair.update({(entity.corpus_entity_id, row["qid"]): score
                                    for row, score in zip(found, scores)})
     rows = []
-    for (entity, candidate), vector in zip(pairs, candidate_vectors):
+    contexts_of_pairs = dots([context_vectors[entity.corpus_entity_id] for entity, _ in pairs], candidate_vectors)
+    for (entity, candidate), vector, context in zip(pairs, candidate_vectors, contexts_of_pairs, strict=True):
         surface = name_similarity(entity, candidate)
         kind = type_compatibility(entity.type, candidate, config.keyword_type_score, config.extra_type_keywords)
-        context = dot(context_vectors[entity.corpus_entity_id], vector)
         sitelinks = candidate.get("sitelinks")
         popularity = (popularity_by_pair[(entity.corpus_entity_id, candidate["qid"])]
                       if config.popularity_weight else 0.0)

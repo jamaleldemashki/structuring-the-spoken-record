@@ -29,6 +29,7 @@ from collections import Counter, defaultdict
 
 import numpy as np
 
+from spoken_record.views.centrality import betweenness, describe
 from spoken_record.views.common import Archive, rounded, unit
 from spoken_record.views_models import AtlasConfig
 
@@ -117,7 +118,7 @@ def louvain(graph, resolution: float, seed: int):
 
 
 def atlas(archive: Archive, config: AtlasConfig, area: dict, area_labels: dict, names: dict,
-          passage_vectors: dict, placed: dict, schools: set) -> dict:
+          passage_vectors: dict, placed: dict, schools: set, memo=None) -> dict:
     import networkx as nx
     from sklearn.manifold import TSNE
 
@@ -215,13 +216,19 @@ def atlas(archive: Archive, config: AtlasConfig, area: dict, area_labels: dict, 
     fixed = np.array([[d["x"], d["y"]] for d in nodes])
     moving = np.array([[o["x"], o["y"]] for o in others]).reshape(-1, 2)
     moving += np.random.default_rng(config.seed).normal(0, 2, moving.shape)
+    # Only marks within the spacing push each other. A k-d tree finds them (a slightly wider ball, so
+    # rounding never loses one); the same test then keeps exactly the marks the full comparison kept,
+    # in the same order, so the positions are the same to the last bit.
+    from scipy.spatial import cKDTree
+    reach = config.spacing * (1 + 1e-9) + 1e-9
     for _ in range(config.spacing_rounds):
         everything = np.vstack([fixed, moving])
+        tree = cKDTree(everything)
         for a in range(len(moving)):
-            d = everything - moving[a]
+            near = np.array(sorted(tree.query_ball_point(moving[a], reach)), dtype=np.int64)
+            d = everything[near] - moving[a]
             dist = np.sqrt((d ** 2).sum(1))
-            dist[len(fixed) + a] = np.inf
-            close = dist < config.spacing
+            close = (dist < config.spacing) & (near != len(fixed) + a)
             if close.any():
                 moving[a] -= (d[close] / np.maximum(dist[close, None], 0.5) * (config.spacing - dist[close, None]) * 0.3).sum(0)
     for o, (x, y) in zip(others, moving, strict=True):
@@ -245,7 +252,7 @@ def atlas(archive: Archive, config: AtlasConfig, area: dict, area_labels: dict, 
             "resolution": chosen[0], "kept": rounded(np.mean(kept), 2), "neighbours": config.neighbours,
             "preservation": preservation(D, Y, config.neighbours),
             "connect": config.connect.model_dump()}
-    data.update(bridges(archive, config, nodes, concepts, region, graph, anchors, Y))
+    data.update(bridges(archive, config, nodes, concepts, region, graph, anchors, Y, memo))
     return data
 
 
@@ -256,7 +263,10 @@ WEIGHTINGS = {
 }
 
 
-def bridges(archive: Archive, config: AtlasConfig, nodes: list, concepts: list, region: dict, graph, anchors: dict, Y) -> dict:
+def bridges(archive: Archive, config: AtlasConfig, nodes: list, concepts: list, region: dict, graph, anchors: dict, Y,
+            memo=None) -> dict:
+    """Bridges by participation, and betweenness beside them for comparison (views/centrality.py).
+    ``memo`` (the model cache, optional) keeps exact betweenness for graphs that have not changed."""
     import networkx as nx
 
     ids = [d["id"] for d in nodes]
@@ -325,14 +335,14 @@ def bridges(archive: Archive, config: AtlasConfig, nodes: list, concepts: list, 
     evaluation, tops, results = [], {}, {}
     for name in WEIGHTINGS:
         g_ = weighted(name)
-        between = nx.betweenness_centrality(g_, weight=lambda a, b, d: 1 / d["weight"])
+        between = betweenness(g_, config.betweenness, config.betweenness_samples, config.betweenness_seed, memo)
         for tname, territory in definitions.items():
             P, sides = participation(g_, territory)
             B = beyond(P)
             tops[(name, tname)] = sorted(candidates, key=lambda t: (-B[t], t))[:config.bridge_top]
             results[(name, tname)] = (P, B, sides, between)
             evaluation.append({"weighting": name, "territories": tname, "count": len(set(territory.values())),
-                               "rho_betweenness": round(spearman(logs, [between[t] for t in candidates]), 2),
+                               "rho_betweenness": round(spearman(logs, [between[t] for t in candidates]), 2) if between else None,
                                "rho_participation": round(spearman(logs, [P[t] for t in candidates]), 2),
                                "rho_beyond": round(spearman(logs, [B[t] for t in candidates]), 2)})
     stable = Counter(t for top in tops.values() for t in top)
@@ -344,8 +354,8 @@ def bridges(archive: Archive, config: AtlasConfig, nodes: list, concepts: list, 
     lists = list(tops.values())
     default = ("count x ppmi", "atlas regions")
     P, B, sides, between = results[default]
-    between_top = sorted(candidates, key=lambda t: (-between[t], t))[:config.bridge_top]
-    between_rank = {t: i + 1 for i, t in enumerate(sorted(ids, key=lambda t: (-between[t], t)))}
+    between_top = sorted(candidates, key=lambda t: (-between[t], t))[:config.bridge_top] if between else None
+    between_rank = {t: i + 1 for i, t in enumerate(sorted(ids, key=lambda t: (-between[t], t)))} if between else {}
     g_ = weighted(default[0])
     mean_pmi = {t: float(np.mean([links[tuple(sorted((t, o)))]["pmi"] for o in g_[t]])) if g_[t] else 0.0 for t in ids}
     concept_pmi = [mean_pmi[t] for t in candidates if archive.entity[t]["type"] == "Concept"]
@@ -370,7 +380,7 @@ def bridges(archive: Archive, config: AtlasConfig, nodes: list, concepts: list, 
     for d in nodes:
         t = d["id"]
         d.update({"stability": stable.get(t, 0), "participation": round(P[t], 2), "beyond": round(B[t], 2),
-                  "betweenness_rank": between_rank[t], "broad": t in broad, "degree": g_.degree(t),
+                  "betweenness_rank": between_rank.get(t), "broad": t in broad, "degree": g_.degree(t),
                   "sides": [[k, round(v, 1)] for k, v in sides[t][:3]]})
     edges = [[index[a], index[b], d["n"], round(d["pmi"], 2), len(d["episodes"]), d["evidence"][:config.evidence_per_link], d["stated"]]
              for (a, b), d in sorted(links.items())]
@@ -390,5 +400,6 @@ def bridges(archive: Archive, config: AtlasConfig, nodes: list, concepts: list, 
     return {"edges": edges, "bridges": chosen, "configurations": configurations, "top": config.bridge_top,
             "min_passages": config.bridge_min_passages, "link_ratio": link_ratio, "evaluation": evaluation,
             "overlap_configurations": round(float(np.mean([jaccard(a, b) for i, a in enumerate(lists) for b in lists[i + 1:]])), 2),
-            "overlap_betweenness": round(float(np.mean([jaccard(v, between_top) for v in lists])), 2),
+            "overlap_betweenness": round(float(np.mean([jaccard(v, between_top) for v in lists])), 2) if between_top else None,
+            "betweenness": describe(config.betweenness, config.betweenness_samples, config.betweenness_seed),
             "subregions": subregions, "groups": groups}

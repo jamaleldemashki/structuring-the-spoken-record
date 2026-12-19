@@ -139,6 +139,12 @@ class AtlasConfig(Frozen):
     bridge_top: int = Field(default=30, ge=1)
     alternative_resolutions: list[float] = [0.6, 1.0, 1.3]
     shrinkage: float = Field(default=3, ge=0)
+    # Betweenness is reported next to the bridges for comparison only (views/centrality.py): exact
+    # for research builds, an estimate from sampled sources, or not computed. It never changes
+    # which topics are bridges.
+    betweenness: Literal["exact", "sampled", "off"] = "exact"
+    betweenness_samples: int = Field(default=500, ge=1)
+    betweenness_seed: int = 7
     evidence_per_link: int = Field(default=2, ge=1)
     passages_per_mark: int = Field(default=12, ge=1)
     connect: ConnectConfig = ConnectConfig()

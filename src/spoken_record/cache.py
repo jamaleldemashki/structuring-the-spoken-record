@@ -47,11 +47,48 @@ class Cache:
         self.hits += 1
         return json.loads(row[0])
 
+    # Keys per lookup: below SQLite's oldest limit of 999 bound values.
+    LOOKUP = 900
+
+    def get_many(self, keys: list[str]) -> list:
+        """Values of many keys at once, None where missing, in the order of ``keys``; the same as
+        ``[get(k) for k in keys]`` (a fresh value per position), in one query per 900 keys
+        instead of one per key. Each batch is parsed before the next is read, so only one batch of
+        stored text is held at a time."""
+        out = []
+        for i in range(0, len(keys), self.LOOKUP):
+            part = keys[i:i + self.LOOKUP]
+            distinct = list(dict.fromkeys(part))
+            found = dict(self.connection.execute(
+                f"SELECT key, value FROM entries WHERE key IN ({','.join('?' * len(distinct))})", distinct).fetchall())
+            for key in part:
+                raw = found.get(key)
+                if raw is None:
+                    self.misses += 1
+                    out.append(None)
+                else:
+                    self.hits += 1
+                    out.append(json.loads(raw))
+        return out
+
     def put(self, key: str, value) -> None:
         self.connection.execute("INSERT OR REPLACE INTO entries VALUES (?, ?, ?)",
                                 (key, json.dumps(plain(value), ensure_ascii=False),
                                  datetime.now(timezone.utc).isoformat()))
         self.connection.commit()
+
+    # Entries per transaction of put_many: an interrupted build loses at most this many answers,
+    # which are simply computed again.
+    TRANSACTION = 1000
+
+    def put_many(self, items: list[tuple[str, object]]) -> None:
+        """Store many entries, committing every 1,000 instead of after each one."""
+        now = datetime.now(timezone.utc).isoformat()
+        for i in range(0, len(items), self.TRANSACTION):
+            self.connection.executemany("INSERT OR REPLACE INTO entries VALUES (?, ?, ?)",
+                                        [(key, json.dumps(plain(value), ensure_ascii=False), now)
+                                         for key, value in items[i:i + self.TRANSACTION]])
+            self.connection.commit()
 
     def clear(self) -> None:
         self.connection.execute("DELETE FROM entries")
@@ -74,15 +111,15 @@ class CachedEncoder:
 
     def encode(self, texts: list[str]):
         keys = [self.cache.key(self.name, self.settings, text) for text in texts]
-        found = [self.cache.get(key) for key in keys]
+        found = self.cache.get_many(keys)
         missing = [i for i, value in enumerate(found) if value is None]
         if missing:
             self.model = self.model or self.load()
             encoded = self.model.encode([texts[i] for i in missing])
             if len(encoded) != len(missing):
                 raise ValueError("encoder must return one result per text")
+            self.cache.put_many([(keys[i], value) for i, value in zip(missing, encoded)])
             for i, value in zip(missing, encoded):
-                self.cache.put(keys[i], value)
                 found[i] = plain(value)
         return found
 

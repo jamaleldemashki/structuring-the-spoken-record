@@ -36,12 +36,19 @@ def tokens(text: str) -> list[str]:
     return [token.casefold() for token in WORD.findall(text) if token.casefold() not in STOPWORDS and len(token) > 1]
 
 
-def cosine(left: Counter, right: Counter, idf: dict[str, float]) -> float:
-    """TF-IDF cosine of two word counts."""
+def tfidf_norm(counts: Counter, idf: dict[str, float]) -> float:
+    """Length of a word count's TF-IDF vector."""
+    return math.sqrt(math.fsum(counts[t] ** 2 * idf[t] ** 2 for t in sorted(counts)))
+
+
+def cosine(left: Counter, right: Counter, idf: dict[str, float], left_norm: float | None = None,
+           right_norm: float | None = None) -> float:
+    """TF-IDF cosine of two word counts. The norms can be given when known (``tfidf_norm``): an
+    entity is compared with many others, and its norm is the same each time."""
     shared = sorted(set(left) & set(right))
     dot = math.fsum(left[t] * right[t] * idf[t] ** 2 for t in shared)
-    left_norm = math.sqrt(math.fsum(left[t] ** 2 * idf[t] ** 2 for t in sorted(left)))
-    right_norm = math.sqrt(math.fsum(right[t] ** 2 * idf[t] ** 2 for t in sorted(right)))
+    left_norm = tfidf_norm(left, idf) if left_norm is None else left_norm
+    right_norm = tfidf_norm(right, idf) if right_norm is None else right_norm
     value = dot / (left_norm * right_norm) if left_norm and right_norm else 0.0
     return min(1.0, max(0.0, value))
 
@@ -256,12 +263,19 @@ def build_decisions(run_id: str, entities: list[CorpusEntity], mentions: list[Ex
     passage_by_id, entity_passages, contexts, neighbors, idf = build_contexts(
         entities, mentions, assignments, passages)
     rows = []
+    norms = {}
+
+    def norm(entity_id):
+        if entity_id not in norms:
+            norms[entity_id] = tfidf_norm(contexts[entity_id], idf)
+        return norms[entity_id]
+
     for left_id, right_id in sorted(indexed_pairs(entities, config)):
         left, right = entity_by_id[left_id], entity_by_id[right_id]
         methods, contradictions, surface = surface_features(left, right, config)
         if not methods:
             continue
-        lexical = cosine(contexts[left_id], contexts[right_id], idf)
+        lexical = cosine(contexts[left_id], contexts[right_id], idf, norm(left_id), norm(right_id))
         neighbor = jaccard(neighbors[left_id], neighbors[right_id])
         combined = min(1.0, max(0.0, math.fsum((config.surface_weight * surface,
             config.lexical_context_weight * lexical, config.neighbor_weight * neighbor))))
