@@ -1,0 +1,15 @@
+# Cloudflare Pages settings for the hosted study version (started from `wrangler pages download config`).
+# The site password (SITE_PASSWORD) and the researcher's export token (RESEARCH_EXPORT_TOKEN) are
+# secrets of the project and are not in this file. Research data: web/functions/api/research/.
+name = "structuring-the-spoken-record"
+compatibility_date = "2026-10-31"
+pages_build_output_dir = "dist"
+
+[vars]
+# Accept anonymous feedback (POST /api/research/feedback). Remove or set to "false" to stop.
+RESEARCH_ENABLED = "true"
+
+# Where feedback entries are kept (namespace "spoken-record-feedback").
+[[kv_namespaces]]
+binding = "RESEARCH"
+id = "1be5798fc83341298d9917eb986a912f"
