@@ -33,7 +33,7 @@ from spoken_record.models import Episode, SourceBundle, SourceSegment, Transcrip
 from spoken_record.passage_models import Passage, SegmentationConfig
 
 # Raise when the code of a part changes in a way that changes its output.
-VERSION = {"source": 1, "passages": 1, "mentions": 1, "coreference": 1, "graph": 4, "embeddings": 1}
+VERSION = {"source": 2, "passages": 1, "mentions": 1, "coreference": 1, "graph": 4, "embeddings": 1}
 RUN_ID = "episode-layer"
 
 

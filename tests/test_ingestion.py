@@ -161,3 +161,21 @@ def test_changed_metadata_and_paths_outside_the_transcript_folder_are_refused(wo
     (root / "meta.jsonl").write_text(json.dumps({"filename": "HoP001.json", "series": "India"}) + "\n")
     with pytest.raises(ValueError, match="stale_metadata"):
         reader(root).read(source, data, None, "changed")
+
+
+def test_a_file_name_without_a_show_takes_it_from_the_metadata_series():
+    """"_003_Created_In_Our_Image" names no show; its row says Classical Greek, which is HoP."""
+    records = [{"filename": "_003_Created_In_Our_Image.mp3", "title": "3 - Created In Our Image",
+                "series": "Classical Greek"},
+               {"filename": "Kiros_on_Ethiopia.mp3", "title": "11. Kiros on Ethiopia", "series": "Africana"},
+               {"filename": "Unknown_Feed.mp3", "title": "1. Elsewhere", "series": "Somewhere Else"}]
+    adapter = HoPWhisperAdapter(MetadataIndex(records, PROFILE))
+
+    def show(name):
+        return adapter.ingest(transcript(), corpus_id="hop", source_key=f"{name}.json",
+                              source_path=f"HoP/01_whisper/{name}.json", run_id="run").episode.facets["sub_show"]
+
+    assert show("_003_Created_In_Our_Image") == "HOP"
+    assert show("Kiros_on_Ethiopia") == "HAP"
+    assert show("Unknown_Feed") is None  # a series the profile does not know gives no show
+    assert show("HPI46-Title") == "HPI"  # a show in the file name still comes first

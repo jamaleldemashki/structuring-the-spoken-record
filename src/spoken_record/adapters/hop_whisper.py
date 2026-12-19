@@ -30,10 +30,7 @@ class MetadataIndex:
                 stem = PurePosixPath(filename.replace("\\", "/")).stem
                 self.by_filename[stem].append(record)
             match = re.match(r"^\s*(\d+)\s*([a-z]?)(?=[.\s\-:]|$)", record.get("nav_title") or "", re.I)
-            series = record.get("series")
-            group = profile["series_to_group"].get(series)
-            if series in profile["main_series"]:
-                group = "HOP"
+            group = self.group(record.get("series"))
             if match and group:
                 self.by_number[(group.upper(), int(match[1]), match[2].lower())].append(record)
 
@@ -52,9 +49,18 @@ class MetadataIndex:
                 return None, "ambiguous", "tier2_group_number"
         return None, "missing", "unresolved"
 
-    def show(self, source_key: str) -> str | None:
+    def group(self, series: str | None) -> str | None:
+        """The show a metadata series belongs to: one of the main series is HoP itself."""
+        if series in self.profile["main_series"]:
+            return "HOP"
+        group = self.profile["series_to_group"].get(series)
+        return group.upper() if group else None
+
+    def show(self, source_key: str, series: str | None = None) -> str | None:
+        """The show named in the file name. Some files name none ("_003_Created_In_Our_Image"),
+        then the series of the metadata row decides, the same way the rows are matched."""
         match = self.transcript_pattern.search(source_key)
-        return match[1].upper() if match else None
+        return match[1].upper() if match else self.group(series)
 
 
 class HoPWhisperAdapter:
@@ -76,7 +82,7 @@ class HoPWhisperAdapter:
             language=raw.get("language") or "und", source_url=meta.get("link"),
             audio_url=meta.get("audio_url"), publication_date=meta.get("pub_date"),
             metadata_status=status, metadata_method=method,
-            facets={"content_era": meta.get("series"), "sub_show": self.metadata.show(source_key)},
+            facets={"content_era": meta.get("series"), "sub_show": self.metadata.show(source_key, meta.get("series"))},
         )
         transcript = TranscriptVersion(
             created_by_run_id=run_id, transcript_version_id=tv_id, episode_id=ep_id,

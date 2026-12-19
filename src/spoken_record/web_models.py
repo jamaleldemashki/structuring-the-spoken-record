@@ -7,6 +7,8 @@ comes from `site`, so one build of the app works for any archive the pipeline ex
 import re
 from typing import Literal
 
+from spoken_record.contextual import ContextualPolicy
+from spoken_record.identity_review import IdentityReviewConfig
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 EntityType = Literal["Person", "Work", "School", "Concept", "Place", "Period", "Language", "Group"]
@@ -59,9 +61,12 @@ class SiteConfig(BaseModel):
     lifespan_type: EntityType | None = "Person"
     lived_presets: list[TimePreset] = Field(default_factory=list)
     search_placeholder: str = "Search people, concepts, works…"
-    # Share of each item's "discussed together" weight the app draws by default (see
-    # web/src/lib/strength.ts). The viewer can change it in the graph settings.
-    co_discussed_share: float = Field(default=0.1, gt=0, le=1)
+    # Detail levels, 0 to 1 in steps of 0.1 (web/src/lib/strength.ts): step 0 draws the specific named
+    # relations, step 1 (0.1) adds "view on", from step 2 each item adds ceil((d + 1)^t - 1) of its d
+    # strongest "discussed together" links, t = (level - 0.1) / 0.9. Not a percentage.
+    # The whole map opens at the first, a selected item or a new exploration at the second.
+    co_discussed_level: float = Field(default=0, ge=0, le=1)
+    co_discussed_item_level: float = Field(default=0, ge=0, le=1)
 
     @model_validator(mode="after")
     def consistent(self):
@@ -77,10 +82,16 @@ class WebExportConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     schema_version: Literal[2] = 2
     site: SiteConfig = Field(default_factory=SiteConfig)
+    # Which identities are marked for review in the app data, and which of those the views leave
+    # out (identity_review.py).
+    identity_review: IdentityReviewConfig = Field(default_factory=IdentityReviewConfig)
     # Types whose shared passages become "discussed together" edges.
     co_discussed_types: list[EntityType] = Field(
         default_factory=lambda: ["Person", "Work", "School", "Concept"], min_length=1)
     min_shared_passages: int = Field(default=2, ge=1)
+    # Which of those pairs the map may draw in normal exploration (contextual.py, ADR-0021). Every
+    # pair is still exported with all its passages; the app applies the rule to the passages in view.
+    contextual: ContextualPolicy = Field(default_factory=ContextualPolicy)
     include_passage_text: bool = True
     predicate_labels: dict[str, str] = Field(default_factory=lambda: {"authored": "wrote"})
     # The same relation read from its object, for the details panel of the object: "Aristotle

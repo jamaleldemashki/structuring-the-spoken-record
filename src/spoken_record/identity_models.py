@@ -45,6 +45,16 @@ class IdentityRefinementConfig(BaseModel):
     block_conflicting_numbers: bool = True
     separate_incompatible_person_names: bool = True
     maximum_component_entities: int = Field(ge=2)
+    # Every two names of one merged entity must fit each other by form (identity_refinement.names_fit),
+    # so a shared short name cannot chain "Prophet Muhammad" and "Muhammad ibn al-Lait" into one
+    # person, and a short name that fits two such names joins neither. Off keeps the older rule,
+    # under which only an explicit separate decision stopped a chain.
+    require_fitting_names: bool = False
+    # Two person names that differ only in particles ("de" and "of") or in words at least this alike
+    # (SequenceMatcher ratio) are spelling variants, not two people, so they get no separate decision
+    # and a shared confident Wikidata item can join them ("William of Occam", "William of Ockham").
+    # None: every difference separates, as before.
+    person_variant_similarity_floor: float | None = Field(default=None, ge=0, le=1)
 
     @model_validator(mode="after")
     def valid_values(self) -> Self:

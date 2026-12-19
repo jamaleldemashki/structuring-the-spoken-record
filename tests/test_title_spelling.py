@@ -61,3 +61,10 @@ def test_exact_spellings_other_types_and_reviewed_names_are_left_alone():
 def test_two_fitting_title_spellings_correct_nothing():
     titles = TITLES + ["999. Robert Kilwordbi"]
     assert title_alias_rules("hop", titles, [mention(1, "Robert Kilwordby")], []) == []
+
+
+def test_heard_spellings_that_differ_only_in_case_give_one_alias():
+    """Rules compare identity keys, so a key is listed once and the rule stays valid."""
+    [rule] = rules_for(["Robert Kilwordby", "robert kilwordby", "Robert  Kilwordby"])
+    [alias] = rule.aliases
+    assert " ".join(alias.casefold().split()) == "robert kilwordby"

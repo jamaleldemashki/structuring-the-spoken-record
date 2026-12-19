@@ -24,7 +24,9 @@ class EpisodeCodes(BaseModel):
     series_field: str | None = None
     # Fields that can hold the episode number, tried in this order.
     number_fields: list[str] = Field(default_factory=lambda: ["title"])
-    number_pattern: str = r"\s*(\d+)\s*[.-]"
+    # Group 1 is the number; an optional group 2 is a part letter, as in "300a." and "300b.",
+    # one numbered episode published in parts.
+    number_pattern: str = r"\s*(\d+)([a-z]?)\s*[.:\-\u2013\u2014]"
     # Field with the transcript path. Audit rows have the full path, metadata rows usually
     # only the file name inside the transcript folder.
     path_field: str = "source_path"
@@ -51,6 +53,8 @@ class StepConfigs(BaseModel):
     # Vectors for asking questions in the app (search_index.py). Without it the app only
     # has the name search.
     search: str | None = None
+    # The analytical views of the app (views/). Without it the app has no Discover views.
+    views: str | None = None
 
 
 class CorpusConfig(BaseModel):
@@ -105,7 +109,8 @@ def catalog(setup: IngestSetup, codes: EpisodeCodes) -> list[SelectedEpisode]:
         series = field(row, codes.series_field) if codes.series_field else None
         match = next((found for name in codes.number_fields
                       if (found := re.match(codes.number_pattern, str(field(row, name) or "")))), None)
-        code = f"{series} {int(match[1])}" if match and series else None
+        part = (match[2] or "") if match and match.re.groups >= 2 else ""
+        code = f"{series} {int(match[1])}{part}" if match and series else None
         expected = row.get("source_sha256") if setup.audited is not None else None
         result.append(SelectedEpisode(code=code, source_path=source_path, expected_sha256=expected))
     return sorted(result, key=lambda row: row.source_path)
@@ -122,7 +127,7 @@ def select_episodes(setup: IngestSetup, codes: EpisodeCodes, text: str) -> list[
     for row in available:
         if row.code:
             series, _, number = row.code.rpartition(" ")
-            by_code.setdefault((series.casefold(), int(number)), []).append(row)
+            by_code.setdefault((series.casefold(), int(re.match(r"\d+", number)[0])), []).append(row)
     by_path = {row.source_path: row for row in available}
     chosen: dict[str, SelectedEpisode] = {}
     for token in (part.strip() for part in text.split(",")):
@@ -147,10 +152,12 @@ def select_episodes(setup: IngestSetup, codes: EpisodeCodes, text: str) -> list[
             rows = by_code.get((series, number), [])
             if not rows:
                 raise ValueError(f"no transcript for episode {match[1].strip()} {number}")
-            if len(rows) > 1:
+            # Parts of one episode (300a, 300b) are all taken; two transcripts with the very
+            # same code are a conflict a person has to settle.
+            if len({row.code for row in rows}) < len(rows):
                 raise ValueError(f"episode {match[1].strip()} {number} matches several transcripts: "
                                  + ", ".join(row.source_path for row in rows))
-            chosen[rows[0].source_path] = rows[0]
+            chosen.update((row.source_path, row) for row in rows)
     if not chosen:
         raise ValueError("the selection is empty")
     return [chosen[path] for path in sorted(chosen)]

@@ -5,7 +5,8 @@
     "min_episodes": 2,
     "min_episode_share": 0.1,
     "covered_share": 0.8,
-    "min_sentence_words": 6
+    "min_sentence_words": 6,
+    "group_by_facet": "sub_show"
   },
   "generic": {
     "proper_name_types": [
@@ -14,5 +15,15 @@
       "Work",
       "Language"
     ]
+  },
+  "examples": {
+    "types": ["Person"],
+    "min_mentions": 3,
+    "min_sentences": 3,
+    "min_episodes": 2,
+    "min_share": 0.5,
+    "parser": "en_core_web_sm",
+    "person_phrases": ["a person", "a human being", "someone"],
+    "other_phrases": ["an animal", "an object", "a thing"]
   }
 }

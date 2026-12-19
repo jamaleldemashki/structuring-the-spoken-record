@@ -80,6 +80,71 @@ def initial_alignment(left: tuple[str, ...], right: tuple[str, ...]) -> bool:
                for a, b in pairs)
 
 
+# Name particles that are the same word in different languages or spellings ("Gilbert de Poitiers"
+# and "Gilbert of Poitiers", "al-Razi" and "Ar-Razi", "Moses ben Maimon" and "Musa ibn Maymun").
+PARTICLES = {**dict.fromkeys(("of", "from", "de", "da", "di", "du", "del", "della", "delle", "degli", "dei", "des",
+                              "dos", "das", "von", "van", "der", "den", "zu", "ter", "ten"), "of"),
+             **dict.fromkeys(("al", "ar", "as", "an", "at", "ash", "ad", "az", "el"), "al"),
+             **dict.fromkeys(("ibn", "ben", "bin", "ibni"), "ibn")}
+
+
+def variant_words(left: str, right: str, floor: float | None) -> bool:
+    """Whether two words of a name are the same word: the same particle (PARTICLES), or spellings
+    at least ``floor`` alike ("Occam" and "Ockham" 0.73). With ``floor`` None only equal words are."""
+    if left == right or PARTICLES.get(left, left) == PARTICLES.get(right, right):
+        return True
+    return floor is not None and SequenceMatcher(None, left, right).ratio() >= floor
+
+
+# Words that join the parts of a name and say nothing about whose name it is: the particles above
+# and articles ("Maximus the Confessor", "Pico de la Mirandola").
+JOINING_WORDS = frozenset((*PARTICLES, "the", "la", "le", "les", "il", "lo"))
+
+
+def variant_tokens(left: tuple[str, ...], right: tuple[str, ...], floor: float | None) -> bool:
+    return len(left) == len(right) and all(variant_words(a, b, floor) for a, b in zip(left, right))
+
+
+def variant_given_names(left: tuple[str, ...], right: tuple[str, ...], floor: float | None) -> bool:
+    """Whether the words before a shared last name are one name in two forms once joining words
+    are left out: the same words up to spelling, or the shorter the end of the longer, as "Aquinas"
+    is of "Thomas Aquinas". "Maximus" and "Maximus the", "Pico de la" and "Pico della" or
+    "Giovanni Pico della", "al" and "Abu Bakr ar" (before "Razi") are; "John" and "Gary" are not.
+    With ``floor`` None only equal words are, as before."""
+    if floor is None:
+        return variant_tokens(left, right, floor)
+    a = tuple(t for t in left if t not in JOINING_WORDS)
+    b = tuple(t for t in right if t not in JOINING_WORDS)
+    short, long = (a, b) if len(a) <= len(b) else (b, a)
+    return variant_tokens(short, long[len(long) - len(short):], floor)
+
+
+def names_fit(left: str, right: str) -> bool:
+    """Whether two person names can be names of one person by their form alone: the same name,
+    one a part of the other at its start or its end ("Aquinas" and "Thomas Aquinas", "Alexander"
+    and "Alexander of Hales", "Thomas Aquinas" and "Saint Thomas Aquinas"), or the same name with
+    initials ("J. S. Mill" and "John Stuart Mill").
+
+    Two names that each add something the other lacks do not fit: "Prophet Muhammad" and
+    "Muhammad ibn al-Lait", "Roger Bacon" and "Francis Bacon", "Pope Gregory" and "Gregory of
+    Nyssa". They may still be one person, but their names are no evidence of it; only a shared
+    name links them, and a shared name does not say which of the two is meant."""
+    a, b = name_tokens(left), name_tokens(right)
+    if not a or not b or a == b:
+        return bool(a) and a == b
+    short, long = (a, b) if len(a) <= len(b) else (b, a)
+    n = len(short)
+    return long[:n] == short or long[-n:] == short or initial_alignment(a, b)
+
+
+def keys_fit(left_keys, right_keys) -> tuple[str, str] | None:
+    """The first pair of names, one from each side, that do not fit (see names_fit), or None."""
+    for left, right in itertools.product(sorted(left_keys), sorted(right_keys)):
+        if not names_fit(left, right):
+            return left, right
+    return None
+
+
 def indexed_pairs(entities: list[CorpusEntity], config: IdentityRefinementConfig) -> set[tuple[str, str]]:
     """Find candidate pairs through inverted indexes instead of comparing every pair."""
     eligible = {entity.corpus_entity_id: entity for entity in entities if entity.type in config.candidate_types}
@@ -133,16 +198,22 @@ def surface_features(left: CorpusEntity, right: CorpusEntity, config: IdentityRe
                     methods.add("person_surname_variant")
                     score = max(score, surname_similarity)
             if config.separate_incompatible_person_names:
+                # Spelling variants of one name are no evidence of two people, only words that differ
+                # ("John Locke" and "Gary Locke") are. ``person_variant_similarity_floor`` None keeps
+                # the older rule, under which any difference was.
+                floor = config.person_variant_similarity_floor
                 left_qualified, right_qualified = qualified_name(left_parts), qualified_name(right_parts)
                 if left_qualified and right_qualified and left_qualified[0] == right_qualified[0] \
                         and left_qualified[1] != right_qualified[1]:
-                    contradictions.add("conflicting_person_qualifier")
+                    if floor is None or not variant_tokens(left_qualified[1], right_qualified[1], floor):
+                        contradictions.add("conflicting_person_qualifier")
                 elif left_parts[-1] == right_parts[-1] and len(left_parts) > 1 and len(right_parts) > 1 \
                         and not initial_alignment(left_parts, right_parts) \
                         and not (len(short) < len(long) and short == long[-len(short):]):
                     left_given, right_given = left_parts[:-1], right_parts[:-1]
                     if all(len(token) > 1 for token in (*left_given, *right_given)) and not \
-                            set((*left_given, *right_given)) & PERSON_DESCRIPTORS:
+                            set((*left_given, *right_given)) & PERSON_DESCRIPTORS and \
+                            (floor is None or not variant_given_names(left_given, right_given, floor)):
                         contradictions.add("conflicting_person_forename")
         similarity = SequenceMatcher(None, left_key, right_key).ratio()
         if similarity >= config.fuzzy_similarity_floor:
@@ -244,10 +315,22 @@ class Components:
 
 
 def consistent_components(entities: list[CorpusEntity], decisions: tuple[IdentityCandidateDecision, ...],
-                          maximum: int):
+                          maximum: int, name_types: frozenset[str] = frozenset()):
+    """Merge decisions in order, as long as every merged group stays consistent: no two members
+    with an explicit separate decision, no group above ``maximum`` (except merges made inside an
+    episode), and for the types in ``name_types`` every two names of the group fit one another
+    (names_fit). A = B and B = C therefore never gives A = C when A and C conflict; the merge
+    that would close such a chain is turned into an abstention that names the two names."""
     components = Components(entity.corpus_entity_id for entity in entities)
+    entity_by_id = {entity.corpus_entity_id: entity for entity in entities}
     separate = {frozenset((row.left_corpus_entity_id, row.right_corpus_entity_id))
                 for row in decisions if row.decision == "separate"}
+
+    def names(members):
+        return {key for member in members if getattr(entity_by_id.get(member), "type", None) in name_types
+                and getattr(entity_by_id[member], "resolution_status", None) != "reviewed"
+                for key in entity_by_id[member].normalized_keys}
+
     final = []
     for row in decisions:
         if row.decision != "merge":
@@ -260,10 +343,14 @@ def consistent_components(entities: list[CorpusEntity], decisions: tuple[Identit
         # Merges made inside an episode are kept as they are. The size limit is only there to
         # stop name-variant merges across episodes from snowballing.
         too_big = len(combined) > maximum and row.retrieval_methods != ["same_episode_entity"]
-        if too_big or conflicts:
+        misfit = keys_fit(names(left), names(right)) if name_types and left != right else None
+        if too_big or conflicts or misfit:
             reason = ("merge abstained because transitive closure would exceed the configured component limit"
                       if too_big else
-                      "merge abstained because transitive closure would violate an explicit separate decision")
+                      "merge abstained because transitive closure would violate an explicit separate decision"
+                      if conflicts else
+                      f"merge abstained because the merged entity would hold names that do not fit each other: "
+                      f"{misfit[0]!r} and {misfit[1]!r}")
             final.append(row.model_copy(update={"decision": "abstain", "reason": reason}))
             continue
         components.union(row.left_corpus_entity_id, row.right_corpus_entity_id)
@@ -284,8 +371,9 @@ def refine_records(run_id: str, corpus_entities: list[CorpusEntity], episode_ent
                    queue: list[ReviewCandidate], candidates: tuple[IdentityCandidateDecision, ...],
                    config: IdentityRefinementConfig):
     entity_by_id = {entity.corpus_entity_id: entity for entity in corpus_entities}
+    name_types = frozenset(config.candidate_types) if config.require_fitting_names else frozenset()
     components, candidates = consistent_components(corpus_entities, candidates,
-                                                    config.maximum_component_entities)
+                                                    config.maximum_component_entities, name_types)
     groups = [sorted(members) for _, members in sorted(components.members.items())]
     old_to_new, refined, redirects = {}, [], []
     merge_candidates = [row for row in candidates if row.decision == "merge"]
@@ -320,13 +408,12 @@ def refine_records(run_id: str, corpus_entities: list[CorpusEntity], episode_ent
     refined_assignments = [assignment.model_copy(update={"created_by_run_id": run_id,
         "corpus_entity_id": old_to_new[assignment.corpus_entity_id]}) for assignment in assignments]
     base_by_episode = {decision.episode_entity_id: decision for decision in base_decisions}
+    automatic = {entity.corpus_entity_id for entity in refined if entity.resolution_method == "automatic_context"}
     refined_decisions = []
     for episode_entity in episode_entities:
         base = base_by_episode[episode_entity.episode_entity_id]
         corpus_entity_id = old_to_new[base.corpus_entity_id]
-        changed = corpus_entity_id != base.corpus_entity_id or any(
-            entity.corpus_entity_id == corpus_entity_id and entity.resolution_method == "automatic_context"
-            for entity in refined)
+        changed = corpus_entity_id != base.corpus_entity_id or corpus_entity_id in automatic
         refined_decisions.append(ResolutionDecision(created_by_run_id=run_id,
             decision_id=stable_id("rd", episode_entity.episode_entity_id, corpus_entity_id,
                                   "indexed-name-tfidf-context-v1"),
@@ -334,9 +421,11 @@ def refine_records(run_id: str, corpus_entities: list[CorpusEntity], episode_ent
             method="automatic_context" if changed else base.method,
             status="provisional" if changed else base.status, alias_rule_ids=base.alias_rule_ids,
             reason=("provisional automatic name/context component" if changed else base.reason)))
-    remaining_queue = [candidate for candidate in queue if len({old_to_new[
-        next(assignment.corpus_entity_id for assignment in assignments
-             if assignment.episode_entity_id == episode_entity_id)]
+    # The first assignment of each episode entity, as the scan over all assignments found it.
+    corpus_of_episode_entity = {}
+    for assignment in assignments:
+        corpus_of_episode_entity.setdefault(assignment.episode_entity_id, assignment.corpus_entity_id)
+    remaining_queue = [candidate for candidate in queue if len({old_to_new[corpus_of_episode_entity[episode_entity_id]]
         for episode_entity_id in candidate.episode_entity_ids}) > 1]
     return (tuple(sorted(refined, key=lambda row: row.corpus_entity_id)),
             tuple(sorted(refined_assignments, key=lambda row: row.mention_id)),

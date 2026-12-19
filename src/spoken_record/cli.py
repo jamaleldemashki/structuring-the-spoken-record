@@ -2,10 +2,12 @@
 
     spoken-record update --corpus config/hop.json --episodes "HoP 230-254"
     spoken-record validate --build data/builds/hop-230-254
+    spoken-record views --corpus config/hop.json --export export/hop-230-254-web
 
 ``update`` processes the chosen episodes that are new or changed and then builds the corpus
 and the app data (see build.py). ``validate`` checks a build without any model (see
-validate.py).
+validate.py). ``views`` computes the analytical views again for an existing web export,
+for example after their settings changed, and updates the export's manifest (see views/).
 """
 
 import argparse
@@ -29,7 +31,19 @@ def main() -> int:
     command = commands.add_parser("validate", help="check a build: hashes, decisions from stored scores, graph and app data")
     command.add_argument("--root", type=Path, default=Path.cwd())
     command.add_argument("--build", type=Path, required=True, help="build folder, for example data/builds/hop-230-254")
+    command = commands.add_parser("views", help="compute the analytical views again for an existing web export")
+    command.add_argument("--root", type=Path, default=Path.cwd())
+    command.add_argument("--corpus", required=True, help="corpus config that names the views settings")
+    command.add_argument("--export", type=Path, required=True, help="web export folder, for example export/hop-230-254-web")
     args = parser.parse_args()
+    if args.command == "views":
+        from spoken_record.views import refresh_export
+        try:
+            counts = refresh_export(args.root.resolve(), args.corpus, args.root / args.export if not args.export.is_absolute() else args.export)
+        except (ValueError, OSError, KeyError, ImportError) as exc:
+            parser.exit(2, f"{type(exc).__name__}: {exc}\n")
+        print(json.dumps(counts, indent=2))
+        return 0
     if args.command == "validate":
         from spoken_record.validate import validate_build
         try:

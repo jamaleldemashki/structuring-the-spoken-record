@@ -103,13 +103,18 @@ def validate_build(root: Path, build: Path) -> dict:
 
     graph_bytes = (build / "graph.json").read_bytes()
     graph = json.loads(graph_bytes)
-    web = build_web_data(graph, settings(WebExportConfig, "web"))
+    from spoken_record.web_export import split_large
+    review_rows = read_jsonl(build / "identity_review.jsonl") if (build / "identity_review.jsonl").is_file() else None
+    web = split_large(build_web_data(graph, settings(WebExportConfig, "web"), review_rows))
     for name, data in web.items():
         if (export / "data" / name).read_bytes() != data:
             raise ValueError(f"the web data does not follow from graph.json: {name}")
     report["checks"].append("web data rebuilt from graph.json, byte for byte")
     if "search.json" in {name.removeprefix("data/") for name in export_manifest["artifact_sha256"]}:
         report["skipped"].append("search.json holds model vectors, only its hash is checked")
+    from spoken_record.views import FILES as VIEW_FILES
+    if set(VIEW_FILES) & {name.removeprefix("data/") for name in export_manifest["artifact_sha256"]}:
+        report["skipped"].append("the views use model vectors, only their hashes are checked")
 
     from spoken_record.episodes import episode_dir, load_episode
     from spoken_record.ingestion import IngestSetup
@@ -141,7 +146,11 @@ def validate_build(root: Path, build: Path) -> dict:
     rebuilt = build_graph(run_id, corpus.corpus_id, [row["bundle"].episode for row in episodes], passages, mentions,
                           entities, rows(build, "assignments.jsonl", MentionAssignment), candidates, assertions,
                           evidence, decisions, facts, read_jsonl(build / "passage_connections.jsonl"),
-                          boilerplate, generic, [segment for row in episodes for segment in row["bundle"].segments])
+                          boilerplate, generic, [segment for row in episodes for segment in row["bundle"].segments],
+                          read_jsonl(build / "discourse_roles.jsonl") if (build / "discourse_roles.jsonl").is_file() else [],
+                          # Builds from before the sentence gaps have none.
+                          {row["bundle"].episode.episode_id: row["bundle"].episode.language for row in episodes}
+                          if b'"co_occurrence_gaps":' in graph_bytes else None)
     if encode(rebuilt) != graph_bytes:
         raise ValueError("graph.json does not follow from the records of the build")
     report["checks"].append("graph.json rebuilt from the records and the episode folders, byte for byte")

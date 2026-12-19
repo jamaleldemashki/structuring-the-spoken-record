@@ -11,5 +11,7 @@
   "neighbor_weight": 0.15,
   "block_conflicting_numbers": true,
   "separate_incompatible_person_names": true,
-  "maximum_component_entities": 8
+  "maximum_component_entities": 8,
+  "require_fitting_names": true,
+  "person_variant_similarity_floor": 0.6
 }

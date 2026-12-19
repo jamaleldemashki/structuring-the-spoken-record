@@ -17,8 +17,8 @@ from spoken_record.web_models import WebExportConfig
 INTRO = "Hi, I'm Anna Host and you are listening to the Synthetic Podcast, brought to you by the {sponsor}. "
 
 
-def bundle(episode_id, text):
-    return SimpleNamespace(episode=SimpleNamespace(episode_id=episode_id, language="en"),
+def bundle(episode_id, text, series=None):
+    return SimpleNamespace(episode=SimpleNamespace(episode_id=episode_id, language="en", facets={"show": series}),
                            transcript=SimpleNamespace(transcript_version_id=f"t-{episode_id}", text=text))
 
 
@@ -33,6 +33,21 @@ def test_a_repeated_intro_is_boilerplate_even_with_small_changes():
     assert spans["t-e3"] == []
     # A sentence that only one episode has is never boilerplate.
     assert not any("Plato" in episodes[0].transcript.text[a:b] for a, b in spans["t-e1"])
+
+
+def test_a_small_series_intro_is_counted_within_its_series():
+    small = "Welcome to the Tiny Series on ancient poetry, recorded in our small studio today. "
+    episodes = [bundle(f"big{i}", INTRO.format(sponsor="Philosophy Department") + f"Topic number {i} is discussed.", "big")
+                for i in range(30)]
+    episodes += [bundle(f"small{i}", small + f"Poem number {i} is read aloud.", "small") for i in range(3)]
+    # Over all 33 episodes the small intro (3) misses the 10% share (4); within its series it repeats.
+    spans = boilerplate_spans(episodes, BoilerplateConfig())
+    assert spans["t-small0"] == []
+    spans = boilerplate_spans(episodes, BoilerplateConfig(group_by_facet="show"))
+    [(start, end)] = spans["t-small0"]
+    assert episodes[30].transcript.text[start:end].startswith("Welcome to the Tiny Series")
+    [(start, end)] = spans["t-big0"]
+    assert episodes[0].transcript.text[start:end].startswith("Hi, I'm Anna Host")
 
 
 def test_lowercase_names_are_generic_but_frequent_topics_are_not():

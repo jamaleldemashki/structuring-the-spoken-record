@@ -146,6 +146,8 @@ def resolve_records(run_id: str, corpus_id: str, mentions: list[ExtractedMention
         by_corpus_group[corpus_key].append(entity)
 
     corpus_entities, decisions, episode_to_corpus = [], [], {}
+    mention_by_id = {m.mention_id: m for m in mentions}
+    position = {m.mention_id: i for i, m in enumerate(mentions)}
     # Note keys whose surface shows up in several episodes. That separates a normal
     # singleton from a case where we chose not to merge across episodes.
     shared_keys = Counter((e.type, key) for e in episode_entities for key in e.normalized_keys)
@@ -153,8 +155,8 @@ def resolve_records(run_id: str, corpus_id: str, mentions: list[ExtractedMention
         entity_type, policy, key = group
         episode_ids = sorted({e.episode_id for e in members})
         mention_ids = [mid for e in members for mid in e.mention_ids]
-        mention_id_set = set(mention_ids)
-        member_mentions = [m for m in mentions if m.mention_id in mention_id_set]
+        # In the order of ``mentions``, as before (select_surface breaks ties by that order).
+        member_mentions = [mention_by_id[mid] for mid in sorted(set(mention_ids), key=position.__getitem__)]
         alias_rule = internal[members[0].episode_entity_id]["merge_rule"] if policy == "reviewed" else None
         if policy == "reviewed":
             method, status, registry = "reviewed_alias", "reviewed", f"reviewed:{alias_rule.identity_id}"

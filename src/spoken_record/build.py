@@ -14,15 +14,24 @@ check. The build then does what needs several episodes, always in this order:
 5. enrich: lifespans, occupations and images from Wikidata
 6. graph: the knowledge graph of the build, ``graph.json`` (see graph.py)
 7. web: the files the app reads, made from the graph
+8. views: the analytical views (centuries, genealogy, fingerprints, concepts in time, atlas),
+   computed from the app data (see views/)
 
 Wikidata requests go through the cache in ``data/cache/``. A build is written once to
 ``data/builds/<id>/`` and never changed.
+
+Merge and link take most of the corpus time. Their result is saved in
+``data/cache/checkpoints/<build id>.pickle`` until the build is written, so a run that stops in a
+later step and is started again with the same build ID does not redo them. The checkpoint is only
+used when the episode folders, the settings of both steps and the code they run are unchanged.
 """
 
 import importlib.metadata
 import json
+import pickle
 import platform
 import re
+from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from time import perf_counter
@@ -38,6 +47,12 @@ from spoken_record.ingestion import dump_json, dump_jsonl, read_jsonl, workspace
 BUILD_ROOT = "data/builds"
 EXPORT_ROOT = "export"
 LOG_ROOT = "data/logs"
+CHECKPOINT_ROOT = "data/cache/checkpoints"
+# Modules that only run after merge and link. A change in them, the usual fix after a run stops
+# late, keeps the checkpoint; a change in any other module of the package voids it.
+LATER_MODULES = ("cli.py", "discovery.py", "discovery_models.py", "enrichment.py", "enrichment_models.py",
+                 "filters.py", "graph.py", "search_index.py", "validate.py", "views_models.py",
+                 "web_export.py", "web_models.py", "views/")
 
 
 class StepTimer:
@@ -106,8 +121,11 @@ def update(root: Path, corpus_name: str, selection: str, build_id: str | None = 
         steps.start("load episodes")
         episodes = sorted((load_episode(episode_dir(root, setup.corpus_id, setup, s.source_path)) for s in chosen),
                           key=lambda row: row["bundle"].episode.episode_id)
+        checkpoint = root / CHECKPOINT_ROOT / f"{build_id}.pickle"
+        if refresh_wikidata:
+            checkpoint.unlink(missing_ok=True)
         records = build_records(root, corpus, setup, episodes, build_id, wikidata, model_cache, models,
-                                loaders, now, timer=steps)
+                                loaders, now, timer=steps, checkpoint=checkpoint)
         steps.stop()
     except Exception as error:
         steps.say(f"stopped: {error!r}")
@@ -120,26 +138,20 @@ def update(root: Path, corpus_name: str, selection: str, build_id: str | None = 
     steps.say("writing the build")
     write_build(root, output, export, corpus_name, corpus, build_id, chosen, episodes, reports, records,
                 cache_counts, now, started, steps.seconds)
+    checkpoint.unlink(missing_ok=True)
     steps.say(f"done in {perf_counter() - started:.1f} s")
     return output
 
 
-def build_records(root, corpus, setup, episodes, run_id, wikidata, model_cache, models, loaders, now, timer):
-    from spoken_record.consolidation import (corpus_identities, lift_coreference, lift_relations,
-                                             merge_by_wikidata, supported_by_namesake, unit_map)
+def build_records(root, corpus, setup, episodes, run_id, wikidata, model_cache, models, loaders, now, timer,
+                  checkpoint: Path | None = None):
+    from spoken_record.consolidation import lift_coreference, lift_relations, unit_map
     from spoken_record.discovery import PassageEncoder, compute_discovery
     from spoken_record.discovery_models import DiscoveryConfig
     from spoken_record.enrichment import build_facts, load_reviewed, make_retriever, targets
     from spoken_record.enrichment_models import EnrichmentConfig
-    from spoken_record.entity_linking import (MpnetEncoder, WikidataRetriever, apply_decisions,
-                                              linking_inputs, make_decisions, retrieve_and_score)
-    from spoken_record.identity_models import IdentityRefinementConfig
-    from spoken_record.linking_models import EntityLinkingConfig
     from spoken_record.relation_verification import aggregate
     from spoken_record.relations import build_cooccurrence
-    from spoken_record.resolution import name_mentions, resolution_fingerprint, rules_for, validate_aliases
-    from spoken_record.resolution_models import AliasRule, ResolutionConfig
-    from spoken_record.title_spelling import title_alias_rules
     from spoken_record.graph import build_graph
     from spoken_record.web_export import build_web_data
     from spoken_record.web_models import WebExportConfig
@@ -152,47 +164,24 @@ def build_records(root, corpus, setup, episodes, run_id, wikidata, model_cache, 
                       key=lambda m: (m.transcript_version_id, m.char_start, m.char_end, m.type))
     unit_assignments = [a for row in episodes for a in row["assignments"]]
 
-    timer.start("merge")
-    resolution, _ = config_of(root, ResolutionConfig, steps.resolve)
-    mentions = name_mentions(mentions, resolution)
-    rules = [AliasRule.model_validate(row) for row in read_jsonl(workspace_path(root, resolution.aliases))]
-    rules = rules_for(rules, mentions, episode_records)
-    title_rules = title_alias_rules(setup.corpus_id, catalog_titles(corpus, setup, episode_records), mentions, rules)
-    rules = rules + title_rules
-    validate_aliases(rules, mentions, episode_records)
-    refinement, _ = config_of(root, IdentityRefinementConfig, steps.refine)
-    entities, assignments, resolution_decisions, queue, redirects, identity_candidates = corpus_identities(
-        run_id, setup.corpus_id, mentions, passages, unit_assignments, rules, resolution,
-        resolution_fingerprint(resolution, rules), refinement)
-    from spoken_record.resolution import resolve_records
-    episode_entities = resolve_records(run_id, setup.corpus_id, mentions, passages, rules, resolution,
-                                       resolution_fingerprint(resolution, rules))[0]
-
-    timer.start("link")
-    config, _ = config_of(root, EntityLinkingConfig, steps.link)
-    eligible, contexts, _ = linking_inputs(list(entities), mentions, list(assignments), passages, config)
-    retriever = loaders.get("wikidata", WikidataRetriever)(config)
-    retriever.cache = wikidata
-    encoder = CachedEncoder(model_cache, "mpnet-link",
-        {"repo_id": config.embedding_repo_id, "revision": config.embedding_revision,
-         "max_tokens": config.embedding_max_tokens, "device": config.embedding_device},
-        lambda: loaders.get("link_encoder", MpnetEncoder)(config))
-    wikidata_candidates = retrieve_and_score(run_id, eligible, contexts, config, retriever, encoder)
-    link_decisions = make_decisions(run_id, eligible, list(wikidata_candidates), config)
-    entities = apply_decisions(run_id, list(entities), list(link_decisions))
-    if corpus.merge_by_wikidata:
-        timer.start("merge by Wikidata item")
-        supported = supported_by_namesake(list(entities), link_decisions, wikidata_candidates,
-                                          config.linked_threshold, corpus.merge_by_wikidata, config.type_weight)
-        entities, assignments, resolution_decisions, redirects = merge_by_wikidata(
-            run_id, list(entities), list(assignments), list(resolution_decisions), list(redirects),
-            identity_candidates, link_decisions, corpus.merge_by_wikidata, supported)
+    key = merge_link_key(root, corpus, setup, episodes, run_id)
+    state = read_checkpoint(checkpoint, key)
+    if state is not None:
+        timer.start("merge and link (from checkpoint)")
+    else:
+        state = merge_and_link(root, corpus, setup, run_id, episode_records, passages, mentions, unit_assignments,
+                               wikidata, model_cache, loaders, timer)
+        write_checkpoint(checkpoint, key, state)
+    (mentions, title_rules, entities, assignments, resolution_decisions, queue, redirects, identity_candidates,
+     episode_entities, wikidata_candidates, link_decisions) = (state[name] for name in STATE)
 
     timer.start("lift")
     units = unit_map(unit_assignments, assignments)
-    links = lift_coreference([link for row in episodes for link in row["coreference_links"]], units)
+    corpus_of_mention = {row.mention_id: row.corpus_entity_id for row in assignments}
+    links = lift_coreference([link for row in episodes for link in row["coreference_links"]], units, corpus_of_mention)
     relation_candidates, assertions = lift_relations(
-        run_id, [c for row in episodes for c in row["relation_candidates"]], units)
+        run_id, [c for row in episodes for c in row["relation_candidates"]], units, corpus_of_mention,
+        {link.reference_id: link.corpus_entity_id for link in links})
     evidence = [e for row in episodes for e in row["verification_evidence"]]
     accepted = [row for row in relation_candidates if row.decision == "accepted"]
     verification_decisions, supported = aggregate(run_id, accepted, list(assertions), evidence)
@@ -202,14 +191,15 @@ def build_records(root, corpus, setup, episodes, run_id, wikidata, model_cache, 
     timer.start("filters")
     boilerplate, generic = filter_records(root, corpus, [row["bundle"] for row in episodes], list(entities))
 
-    timer.start("discover")
     config, _ = config_of(root, DiscoveryConfig, steps.discover)
     stored = {item["input_sha256"]: {k: v for k, v in item.items() if k not in ("passage_id", "input_sha256")}
               for row in episodes for item in row["embeddings"]}
     # Passages with boilerplate get a shorter text, which the episode folder has no vector for.
     fresh = CachedEncoder(model_cache, "mpnet-passage", {"repo_id": config.repo_id, "revision": config.revision,
                           "max_tokens": config.max_tokens, "batch_size": config.batch_size},
-                          lambda: loaders.get("passage_encoder", PassageEncoder)(root, config))
+                          # Bound now: `config` is reused for later steps, and the views ask this
+                          # encoder for vectors long after, when it may first have to load.
+                          lambda discovery=config: loaders.get("passage_encoder", PassageEncoder)(root, discovery))
 
     def encode(texts):
         missing = [text for text in texts if sha256(text.encode()) not in stored]
@@ -217,6 +207,11 @@ def build_records(root, corpus, setup, episodes, run_id, wikidata, model_cache, 
             stored.update({sha256(text.encode()): item for text, item in zip(missing, fresh.encode(missing), strict=True)})
         return [stored[sha256(text.encode())] for text in texts]
 
+    timer.start("roles")
+    roles = role_records(root, corpus, passages, mentions, list(entities), list(assignments), boilerplate, generic,
+                         fresh.encode)
+
+    timer.start("discover")
     identity = (episode_records, transcripts, passages, mentions, list(episode_entities), list(entities),
                 list(assignments), list(queue))
     exclusions = [{"transcript_version_id": tv, "char_start": start, "char_end": end, "review_status": "automatic"}
@@ -238,11 +233,15 @@ def build_records(root, corpus, setup, episodes, run_id, wikidata, model_cache, 
     graph = build_graph(run_id, setup.corpus_id, episode_records, passages, mentions, list(entities),
                         list(assignments), list(relation_candidates), list(assertions), evidence,
                         verification_decisions, facts, connections, boilerplate, generic,
-                        [segment for row in episodes for segment in row["bundle"].segments])
+                        [segment for row in episodes for segment in row["bundle"].segments], roles,
+                        {e.episode_id: e.language for e in episode_records})
 
     timer.start("web")
     config, _ = config_of(root, WebExportConfig, steps.web)
-    web_files = build_web_data(graph, config)
+    from spoken_record.identity_review import review
+    identity_review = review(graph, config.identity_review,
+                             [row if isinstance(row, dict) else row.model_dump(mode="json") for row in identity_candidates])
+    web_files = build_web_data(graph, config, identity_review)
 
     if steps.search:
         # Vectors for asking questions in the app. They come from a model, so validation can
@@ -255,6 +254,15 @@ def build_records(root, corpus, setup, episodes, run_id, wikidata, model_cache, 
                                        "max_tokens": config.max_tokens, "batch_size": config.batch_size},
                                        lambda: loaders.get("search_encoder", PassageEncoder)(root, config))
         web_files["search.json"] = encode_web(search_payload(config, graph["passages"], graph["nodes"], search_encoder.encode))
+
+    if steps.views:
+        timer.start("views")
+        from spoken_record.views import read_app_data, view_encoder, view_files
+        from spoken_record.views_models import ViewsConfig
+        config, _ = config_of(root, ViewsConfig, steps.views)
+        web_files.update(view_files(read_app_data(web_files), config, view_encoder(fresh)))
+    from spoken_record.web_export import split_large
+    web_files = split_large(web_files)
 
     return {
         "jsonl": {
@@ -270,10 +278,105 @@ def build_records(root, corpus, setup, episodes, run_id, wikidata, model_cache, 
             "cooccurrence_edges.jsonl": cooccurrence, "verification_evidence.jsonl": evidence,
             "verification_decisions.jsonl": verification_decisions, "verified_assertions.jsonl": supported,
             "passage_connections.jsonl": connections, "wikidata_entities.jsonl": [raw_facts[q] for q in qids],
+            "discourse_roles.jsonl": roles, "identity_review.jsonl": identity_review,
             "entity_facts.jsonl": facts},
         "graph": graph,
         "web": web_files,
     }
+
+
+STATE = ("mentions", "title_rules", "entities", "assignments", "resolution_decisions", "queue", "redirects",
+         "identity_candidates", "episode_entities", "wikidata_candidates", "link_decisions")
+
+
+def merge_and_link(root, corpus, setup, run_id, episode_records, passages, mentions, unit_assignments,
+                   wikidata, model_cache, loaders, timer) -> dict:
+    """Steps 1 and 2: corpus entities by name, their Wikidata links, and merges by Wikidata item."""
+    from spoken_record.consolidation import (corpus_identities, merge_by_wikidata, retyped_by_namesake,
+                                             supported_by_namesake)
+    from spoken_record.entity_linking import (MpnetEncoder, WikidataRetriever, apply_decisions,
+                                              linking_inputs, make_decisions, retrieve_and_score)
+    from spoken_record.identity_models import IdentityRefinementConfig
+    from spoken_record.linking_models import EntityLinkingConfig
+    from spoken_record.resolution import name_mentions, resolution_fingerprint, resolve_records, rules_for, validate_aliases
+    from spoken_record.resolution_models import AliasRule, ResolutionConfig
+    from spoken_record.title_spelling import title_alias_rules
+
+    steps = corpus.steps
+    timer.start("merge")
+    resolution, _ = config_of(root, ResolutionConfig, steps.resolve)
+    mentions = name_mentions(mentions, resolution)
+    rules = [AliasRule.model_validate(row) for row in read_jsonl(workspace_path(root, resolution.aliases))]
+    rules = rules_for(rules, mentions, episode_records)
+    title_rules = title_alias_rules(setup.corpus_id, catalog_titles(corpus, setup, episode_records), mentions, rules)
+    rules = rules + title_rules
+    validate_aliases(rules, mentions, episode_records)
+    refinement, _ = config_of(root, IdentityRefinementConfig, steps.refine)
+    entities, assignments, resolution_decisions, queue, redirects, identity_candidates = corpus_identities(
+        run_id, setup.corpus_id, mentions, passages, unit_assignments, rules, resolution,
+        resolution_fingerprint(resolution, rules), refinement)
+    episode_entities = resolve_records(run_id, setup.corpus_id, mentions, passages, rules, resolution,
+                                       resolution_fingerprint(resolution, rules))[0]
+
+    timer.start("link")
+    config, _ = config_of(root, EntityLinkingConfig, steps.link)
+    eligible, contexts, _ = linking_inputs(list(entities), mentions, list(assignments), passages, config)
+    retriever = loaders.get("wikidata", WikidataRetriever)(config)
+    retriever.cache = wikidata
+    encoder = CachedEncoder(model_cache, "mpnet-link",
+        {"repo_id": config.embedding_repo_id, "revision": config.embedding_revision,
+         "max_tokens": config.embedding_max_tokens, "device": config.embedding_device},
+        lambda: loaders.get("link_encoder", MpnetEncoder)(config))
+    wikidata_candidates = retrieve_and_score(run_id, eligible, contexts, config, retriever, encoder)
+    link_decisions = make_decisions(run_id, eligible, list(wikidata_candidates), config)
+    entities = apply_decisions(run_id, list(entities), list(link_decisions))
+    if corpus.merge_by_wikidata:
+        timer.start("merge by Wikidata item")
+        supported = supported_by_namesake(list(entities), link_decisions, wikidata_candidates,
+                                          config.linked_threshold, corpus.merge_by_wikidata, config.type_weight)
+        supported.update(retyped_by_namesake(list(entities), corpus.merge_by_wikidata))
+        entities, assignments, resolution_decisions, redirects = merge_by_wikidata(
+            run_id, list(entities), list(assignments), list(resolution_decisions), list(redirects),
+            identity_candidates, link_decisions, corpus.merge_by_wikidata, supported)
+
+    return {"mentions": mentions, "title_rules": title_rules, "entities": list(entities), "assignments": list(assignments),
+            "resolution_decisions": list(resolution_decisions), "queue": list(queue), "redirects": list(redirects),
+            "identity_candidates": list(identity_candidates), "episode_entities": list(episode_entities),
+            "wikidata_candidates": list(wikidata_candidates), "link_decisions": list(link_decisions)}
+
+
+def merge_link_key(root, corpus, setup, episodes, run_id) -> str:
+    """Hash of everything merge and link depend on, apart from the Wikidata cache."""
+    from spoken_record.resolution_models import ResolutionConfig
+
+    steps = corpus.steps
+    package = Path(__file__).parent
+    code = {str(path.relative_to(package)): sha256(path.read_bytes()) for path in sorted(package.rglob("*.py"))
+            if not str(path.relative_to(package)).startswith(LATER_MODULES)}
+    names = {steps.resolve, steps.refine, steps.link, config_of(root, ResolutionConfig, steps.resolve)[0].aliases}
+    settings = {name: sha256(workspace_path(root, name).read_bytes()) for name in sorted(names)}
+    folders = sorted(sha256(json.dumps(row["manifest"], sort_keys=True).encode()) for row in episodes)
+    titles = catalog_titles(corpus, setup, [row["bundle"].episode for row in episodes])
+    return sha256(json.dumps({"run_id": run_id, "code": code, "settings": settings, "episodes": folders,
+                              "corpus": corpus.model_dump(mode="json"), "titles": titles}, sort_keys=True).encode())
+
+
+def read_checkpoint(path: Path | None, key: str) -> dict | None:
+    if path is None or not path.is_file():
+        return None
+    with path.open("rb") as handle:
+        saved = pickle.load(handle)
+    return saved["state"] if saved.get("key") == key else None
+
+
+def write_checkpoint(path: Path | None, key: str, state: dict) -> None:
+    if path is None:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_suffix(".partial")
+    with partial.open("wb") as handle:
+        pickle.dump({"key": key, "state": state}, handle, protocol=pickle.HIGHEST_PROTOCOL)
+    partial.replace(path)
 
 
 def catalog_titles(corpus, setup, episodes) -> list[str]:
@@ -291,6 +394,24 @@ def filter_records(root, corpus, bundles, entities):
     settings, _ = config_of(root, FiltersConfig, corpus.steps.filters)
     return (boilerplate_spans(bundles, settings.boilerplate),
             generic_entities(entities, settings.generic))
+
+
+def role_records(root, corpus, passages, mentions, entities, assignments, boilerplate, generic, encode) -> list[dict]:
+    """Entities used as a named example of something else (roles.py), from the mentions outside
+    boilerplate, as the graph keeps them."""
+    from spoken_record.filters import FiltersConfig
+    from spoken_record.graph import occurrences
+    from spoken_record.roles import example_roles
+    if not corpus.steps.filters:
+        return []
+    settings, _ = config_of(root, FiltersConfig, corpus.steps.filters)
+    if settings.examples is None:
+        return []
+    found = occurrences(passages, mentions, assignments, boilerplate, defaultdict(int))
+    nodes = [{"id": e.corpus_entity_id, "type": e.type, "generic": e.corpus_entity_id in generic,
+              "mentions": found.get(e.corpus_entity_id, [])} for e in entities]
+    texts = {p.passage_id: {"text": p.text, "episode_id": p.episode_id} for p in passages}
+    return example_roles(nodes, texts, settings.examples, encode)
 
 
 def settings_files(root, corpus, corpus_name) -> list[str]:

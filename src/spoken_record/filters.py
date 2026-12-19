@@ -1,4 +1,5 @@
-"""Two filters that need several episodes: boilerplate sentences and generic terms.
+"""Filters that need several episodes: boilerplate sentences, generic terms and example names
+(the last in roles.py, because it needs a parser and the passage model).
 
 Both only decide what counts as evidence in the graph and what the app shows. They never
 change a transcript, an episode folder or an entity.
@@ -7,7 +8,9 @@ change a transcript, an episode folder or an entity.
 I'm Peter Adamson, and you're listening to the History of Philosophy podcast, brought to you
 with the support of ..."). A sentence counts as boilerplate when most of its five-word
 sequences also occur in several other chosen episodes. Small changes (a new sponsor, the
-episode title) don't stop that. Mentions inside such a sentence are not evidence, and the
+episode title) don't stop that. When the corpus mixes several series, each with its own intro,
+the count is made within each series (``group_by_facet``), so a small series is not measured
+against the size of the whole selection. Mentions inside such a sentence are not evidence, and the
 related-passage ranking leaves the sentence out.
 
 **Generic terms**: words like "philosopher" or "woman" that the model tagged as a name. For
@@ -26,6 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from spoken_record.models import EntityType
 from spoken_record.passages import sentence_boundaries
+from spoken_record.roles import ExampleConfig
 
 WORD = re.compile(r"[^\W_]+", re.UNICODE)
 
@@ -40,6 +44,9 @@ class BoilerplateConfig(BaseModel):
     # Share of a sentence's sequences that must be repeated.
     covered_share: float = Field(default=0.8, gt=0, le=1)
     min_sentence_words: int = Field(default=6, ge=1)
+    # Episode facet that names the series (e.g. "sub_show"). Repetition is then counted within
+    # each series, with the share taken of that series' episodes. None: one group.
+    group_by_facet: str | None = None
 
 
 class GenericConfig(BaseModel):
@@ -54,6 +61,8 @@ class FiltersConfig(BaseModel):
     schema_version: Literal[1] = 1
     boilerplate: BoilerplateConfig = Field(default_factory=BoilerplateConfig)
     generic: GenericConfig = Field(default_factory=GenericConfig)
+    # Names used for an example that is not what their type says (roles.py). None: not checked.
+    examples: ExampleConfig | None = None
 
 
 def sentences(transcript, language: str) -> list[tuple[int, int]]:
@@ -67,23 +76,31 @@ def shingles(words: list[str], size: int) -> set[tuple[str, ...]]:
 
 def boilerplate_spans(bundles, settings: BoilerplateConfig) -> dict[str, list[tuple[int, int]]]:
     """Character ranges of boilerplate sentences, per transcript version."""
+    def group(bundle):
+        return bundle.episode.facets.get(settings.group_by_facet) if settings.group_by_facet else None
+
     parts = {}
     seen = defaultdict(set)
+    sizes = defaultdict(int)
     for bundle in bundles:
         transcript = bundle.transcript
+        key = group(bundle)
+        sizes[key] += 1
         rows = []
         for start, end in sentences(transcript, bundle.episode.language):
             words = [w.casefold() for w in WORD.findall(transcript.text[start:end])]
             found = shingles(words, settings.shingle_words) if len(words) >= settings.min_sentence_words else set()
             rows.append((start, end, found))
             for shingle in found:
-                seen[shingle].add(bundle.episode.episode_id)
-        parts[transcript.transcript_version_id] = rows
-    needed = max(settings.min_episodes, math.ceil(settings.min_episode_share * len(bundles)))
+                seen[(key, shingle)].add(bundle.episode.episode_id)
+        parts[transcript.transcript_version_id] = (key, rows)
+    needed = {key: max(settings.min_episodes, math.ceil(settings.min_episode_share * size))
+              for key, size in sizes.items()}
     result = {}
-    for transcript_id, rows in parts.items():
+    for transcript_id, (key, rows) in parts.items():
         result[transcript_id] = [(start, end) for start, end, found in rows if found and
-                                 sum(len(seen[s]) >= needed for s in found) >= settings.covered_share * len(found)]
+                                 sum(len(seen[(key, s)]) >= needed[key] for s in found)
+                                 >= settings.covered_share * len(found)]
     return result
 
 

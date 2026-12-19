@@ -2,10 +2,13 @@
   "schema_version": 1,
   "corpus_id": "hop",
   "profile": "config/profiles/hop.json",
-  "metadata": "HoP/00_infos/hop_episodes_cache.jsonl",
+  "metadata": "data/metadata/hop_episodes_completed.jsonl",
   "audit": "data/audit/episode_audit.jsonl",
   "quarantine": "data/audit/quarantine.jsonl",
-  "title_fields": ["title", "nav_title"],
+  "title_fields": [
+    "title",
+    "nav_title"
+  ],
   "episode_codes": {
     "series_field": "sub_show",
     "number_fields": [
@@ -27,7 +30,8 @@
     "web": "config/web.hop-v3.json",
     "refine_episode": "config/identity_refinement.within-episode.json",
     "filters": "config/filters.json",
-    "search": "config/search.minilm-v1.json"
+    "search": "config/search.minilm-v1.json",
+    "views": "config/views.hop-v1.json"
   },
   "merge_by_wikidata": [
     "Person",

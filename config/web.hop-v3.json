@@ -8,7 +8,7 @@
     "series_label": "Series",
     "era_facet": "content_era",
     "era_label": "Era",
-    "episode_number_pattern": "\\s*(\\d+)\\.",
+    "episode_number_pattern": "\\s*(\\d+[a-z]?)\\s*[.:\\-\u2013\u2014]\\s*",
     "entity_types": [
       {"type": "Person", "label": "Person", "plural": "people"},
       {"type": "Concept", "label": "Concept", "plural": "concepts"},
@@ -26,10 +26,12 @@
       {"label": "Modern", "start": 1500, "end": 2100}
     ],
     "search_placeholder": "Search philosophers, concepts, works…",
-    "co_discussed_share": 0.1
+    "co_discussed_level": 0,
+    "co_discussed_item_level": 0
   },
   "co_discussed_types": ["Person", "Work", "School", "Concept"],
   "min_shared_passages": 1,
+  "contextual": {"near_gap": 1, "repeated_passages": 2, "include_weak": false},
   "include_passage_text": true,
   "predicate_labels": {
     "authored": "wrote",

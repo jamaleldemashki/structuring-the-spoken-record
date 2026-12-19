@@ -57,3 +57,9 @@ notes/
 /MA_Thesis_Participant_Poster_Jamal.png
 /reference/action-research/
 /PapersMarkdown/
+
+# Pages fetched by scripts/complete_metadata.py (64 MB); the completed metadata itself is kept.
+data/metadata/page_cache/
+
+# Launch material (demo video, social media campaign, posters); kept locally, not in the repo.
+marketing/

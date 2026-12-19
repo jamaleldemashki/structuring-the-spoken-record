@@ -116,8 +116,13 @@ def word_count(text: str) -> int:
 
 
 # Loading
-def load_metadata(root: str):
-    path = os.path.join(root, "HoP", "00_infos", "hop_episodes_cache.jsonl")
+# The metadata of the first scrape (HoP/00_infos, read only) lacks title, date and audio for 214
+# episodes; scripts/complete_metadata.py writes a completed copy to data/metadata (2026-12-05).
+DEFAULT_METADATA = os.path.join("data", "metadata", "hop_episodes_completed.jsonl")
+
+
+def load_metadata(root: str, metadata: str = DEFAULT_METADATA):
+    path = os.path.join(root, metadata)
     records = []
     with open(path, encoding="utf-8") as fh:
         for line in fh:
@@ -227,7 +232,11 @@ def audit_episode(path, meta_rec, tier, note, boiler_hashes, run_id):
     if not head_hits and segments:
         flags.append("no_boilerplate_head")
 
+    # A file name without a show ("_003_Created_In_Our_Image") takes it from the series of its
+    # metadata row, the same way the rows are matched by number.
     show = (transcript_key(stem) or (None,))[0]
+    if show is None and meta_rec and meta_rec.get("series"):
+        show = group_of_series(meta_rec["series"])
     return {
         "schema_version": SCHEMA_VERSION,
         "episode_id": episode_id_for(stem),
@@ -305,6 +314,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", default=".", help="repository root (default: .)")
     ap.add_argument("--out", default=os.path.join("data", "audit"), help="output directory")
+    ap.add_argument("--metadata", default=DEFAULT_METADATA, help=f"episode metadata, relative to the root (default: {DEFAULT_METADATA})")
     args = ap.parse_args()
 
     root, outdir = args.root, os.path.join(args.root, args.out)
@@ -313,7 +323,7 @@ def main():
     started = datetime.now(timezone.utc)
     run_id = f"run_s01_{started.strftime('%Y%m%dT%H%M%SZ')}"
 
-    meta, meta_path = load_metadata(root)
+    meta, meta_path = load_metadata(root, args.metadata)
     by_fn, by_gn = build_indexes(meta)
     paths = sorted(glob.glob(os.path.join(root, "HoP", "01_whisper", "*.json")))
     print(f"[1/4] {len(paths)} transcripts, {len(meta)} metadata records", file=sys.stderr)

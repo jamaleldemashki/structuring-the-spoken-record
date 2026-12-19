@@ -140,8 +140,10 @@ class RelationCandidate(Record):
     prompt_label: str
     canonical_predicate: str
     score: float = Field(ge=0, le=1)
+    # "endpoint_unresolved": a pronoun endpoint whose antecedent names were split into
+    # different corpus entities (consolidation.lift_relations), so it no longer says who is meant.
     decision: Literal["accepted", "below_threshold", "type_rejected", "self_relation",
-                      "not_proposed"]
+                      "not_proposed", "endpoint_unresolved"]
     reason: str
 
     @model_validator(mode="after")

@@ -1,0 +1,345 @@
+{
+  "schema_version": 1,
+  "centuries": {
+    "types": [
+      "Person"
+    ],
+    "min_shared_passages": 1,
+    "evidence_per_pair": 12
+  },
+  "genealogy": {
+    "builds_on": [
+      "influenced_by",
+      "student_of",
+      "commented_on"
+    ],
+    "against": [
+      "criticized",
+      "rejected"
+    ],
+    "types": [
+      "Person"
+    ],
+    "evidence_per_line": 4
+  },
+  "areas": {
+    "taxonomy": "Top level of the PhilPapers taxonomy, with mysticism added because the archive discusses it at length",
+    "areas": [
+      {
+        "key": "metaphysics",
+        "label": "Metaphysics",
+        "terms": [
+          "being",
+          "essence",
+          "existence",
+          "substance",
+          "accident",
+          "form",
+          "matter",
+          "hylomorphism",
+          "universals",
+          "causation",
+          "unity",
+          "infinity",
+          "eternity of the world",
+          "creation",
+          "necessity",
+          "possibility",
+          "individuation",
+          "transcendentals",
+          "categories",
+          "time",
+          "act and potency",
+          "actuality",
+          "potentiality"
+        ]
+      },
+      {
+        "key": "knowledge",
+        "label": "Knowledge",
+        "terms": [
+          "knowledge",
+          "epistemology",
+          "certainty",
+          "truth",
+          "scepticism",
+          "illumination",
+          "demonstration",
+          "evidence",
+          "justification",
+          "opinion",
+          "belief",
+          "error",
+          "first principles",
+          "abstraction",
+          "cognition",
+          "self-evidence",
+          "understanding",
+          "doubt",
+          "ideas",
+          "wisdom"
+        ]
+      },
+      {
+        "key": "mind",
+        "label": "Mind and soul",
+        "terms": [
+          "soul",
+          "intellect",
+          "agent intellect",
+          "possible intellect",
+          "will",
+          "mind",
+          "imagination",
+          "memory",
+          "sensation",
+          "perception",
+          "faculties of the soul",
+          "rational soul",
+          "self-awareness",
+          "intellective soul",
+          "consciousness",
+          "emotions",
+          "passions",
+          "body",
+          "life",
+          "psychology"
+        ]
+      },
+      {
+        "key": "ethics",
+        "label": "Ethics",
+        "terms": [
+          "ethics",
+          "virtue",
+          "vice",
+          "happiness",
+          "the good",
+          "moral action",
+          "conscience",
+          "prudence",
+          "courage",
+          "temperance",
+          "friendship",
+          "free will",
+          "pleasure",
+          "duty",
+          "moral virtue",
+          "charity",
+          "beatitude",
+          "natural virtue",
+          "moral philosophy"
+        ]
+      },
+      {
+        "key": "society",
+        "label": "Law and society",
+        "terms": [
+          "law",
+          "natural law",
+          "common good",
+          "ruler",
+          "king",
+          "state",
+          "city",
+          "property",
+          "ownership",
+          "poverty",
+          "church and empire",
+          "papal power",
+          "justice in society",
+          "slavery",
+          "war",
+          "community",
+          "obedience",
+          "rights",
+          "government",
+          "human law",
+          "political philosophy",
+          "politics"
+        ]
+      },
+      {
+        "key": "theology",
+        "label": "Theology",
+        "terms": [
+          "theology",
+          "God",
+          "Trinity",
+          "faith",
+          "revelation",
+          "grace",
+          "scripture",
+          "divine attributes",
+          "salvation",
+          "incarnation",
+          "sacraments",
+          "providence",
+          "omnipotence",
+          "divine foreknowledge",
+          "angels",
+          "resurrection",
+          "sin",
+          "creation by God",
+          "heaven",
+          "doctrine",
+          "philosophy of religion"
+        ]
+      },
+      {
+        "key": "logic",
+        "label": "Logic and language",
+        "terms": [
+          "logic",
+          "syllogism",
+          "proposition",
+          "term",
+          "grammar",
+          "signification",
+          "meaning",
+          "argument",
+          "fallacy",
+          "predication",
+          "inference",
+          "modal logic",
+          "supposition",
+          "language",
+          "definition",
+          "dialectic",
+          "sophisms",
+          "logical form",
+          "words",
+          "sentence",
+          "philosophy of language"
+        ]
+      },
+      {
+        "key": "nature",
+        "label": "Natural philosophy",
+        "terms": [
+          "natural philosophy",
+          "physics",
+          "science",
+          "motion",
+          "nature",
+          "the heavens",
+          "astronomy",
+          "astrology",
+          "light",
+          "optics",
+          "alchemy",
+          "magic",
+          "occult sciences",
+          "medicine",
+          "elements",
+          "natural causes",
+          "experiment",
+          "animals",
+          "plants",
+          "generation",
+          "mathematics",
+          "geometry"
+        ]
+      },
+      {
+        "key": "mysticism",
+        "label": "Mysticism and love",
+        "terms": [
+          "mysticism",
+          "mystical union",
+          "divine love",
+          "the beloved",
+          "visions",
+          "vision",
+          "contemplation",
+          "ecstasy",
+          "annihilation of the soul",
+          "spiritual marriage",
+          "devotion",
+          "prayer",
+          "desire for God",
+          "courtly love",
+          "love",
+          "rapture",
+          "the divine light",
+          "longing",
+          "humility"
+        ]
+      }
+    ],
+    "margin": 0.03,
+    "alpha": 5,
+    "min_mentions": 8,
+    "min_passages": 3
+  },
+  "history": {
+    "periods": [
+      {
+        "key": "bce800",
+        "label": "800 to 300 BCE",
+        "start": -800,
+        "end": -300
+      },
+      {
+        "key": "bce300",
+        "label": "300 BCE to 600 CE",
+        "start": -300,
+        "end": 600
+      },
+      {
+        "key": "ce600",
+        "label": "600 to 1100",
+        "start": 600,
+        "end": 1100
+      },
+      {
+        "key": "ce1100",
+        "label": "1100 to 1200",
+        "start": 1100,
+        "end": 1200
+      },
+      {
+        "key": "ce1200",
+        "label": "1200 to 1250",
+        "start": 1200,
+        "end": 1250
+      },
+      {
+        "key": "ce1250",
+        "label": "1250 to 1400",
+        "start": 1250,
+        "end": 1400
+      },
+      {
+        "key": "ce1400",
+        "label": "1400 to 1600",
+        "start": 1400,
+        "end": 1600
+      },
+      {
+        "key": "ce1600",
+        "label": "1600 to 1800",
+        "start": 1600,
+        "end": 1800
+      },
+      {
+        "key": "ce1800",
+        "label": "1800 to 1900",
+        "start": 1800,
+        "end": 1900
+      },
+      {
+        "key": "ce1900",
+        "label": "Since 1900",
+        "start": 1900,
+        "end": 2100
+      }
+    ],
+    "min_dated_passages": 4,
+    "min_sentences": 6,
+    "permutations": 1000,
+    "controls": 300,
+    "seed": 7
+  },
+  "atlas": {}
+}

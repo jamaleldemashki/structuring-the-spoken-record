@@ -16,7 +16,7 @@ from collections import Counter, defaultdict
 
 from spoken_record.adapters.base import stable_id
 from spoken_record.identity_models import EntityRedirect, IdentityCandidateDecision
-from spoken_record.identity_refinement import build_decisions, canonical_rank, name_tokens, refine_records
+from spoken_record.identity_refinement import build_decisions, canonical_rank, keys_fit, name_tokens, refine_records
 from spoken_record.resolution import normalize_surface
 from spoken_record.resolution_models import CorpusEntity
 from spoken_record.relations import build_assertions
@@ -29,9 +29,11 @@ def consolidate_episode(run_id, corpus_id, episode_id, mentions, passages, rules
     so they can never be mistaken for corpus entities."""
     episode_entities, units, assignments, decisions, queue = resolve_records(
         run_id, corpus_id, mentions, passages, rules, resolution_config, resolution_fingerprint)
+    fitting = {unit.corpus_entity_id: unit for unit in units} if refinement_config.require_fitting_names else None
     candidates = unambiguous_merges(build_decisions(run_id, list(units), mentions, list(assignments),
                                                     passages, refinement_config)
-                                    + first_name_merges(run_id, list(units), list(assignments), mentions, passages))
+                                    + first_name_merges(run_id, list(units), list(assignments), mentions, passages),
+                                    fitting)
     units, assignments, _, _, _, _ = refine_records(run_id, list(units), list(episode_entities),
         list(assignments), list(decisions), list(queue), candidates, refinement_config)
     renamed = {unit.corpus_entity_id: stable_id("eu", episode_id, unit.corpus_entity_id) for unit in units}
@@ -92,9 +94,14 @@ def first_name_merges(run_id, entities, assignments, mentions, passages):
     return tuple(rows)
 
 
-def unambiguous_merges(candidates):
+def unambiguous_merges(candidates, entities=None, fixed=frozenset(), where="in this episode"):
     """A name that would merge with two entities that are known to be different people
-    ("Bacon" with "Roger Bacon" and "Francis Bacon") merges with neither."""
+    ("Bacon" with "Roger Bacon" and "Francis Bacon") merges with neither.
+
+    With ``entities`` (the entities by ID), two partners whose names do not fit each other
+    (identity_refinement.names_fit) count as different too: "Muhammad" next to "Prophet
+    Muhammad" and "Muhammad ibn al-Lait" joins neither, because nothing but the shared short
+    name says the two are one person. Pairs in ``fixed`` are kept as they are."""
     partners = defaultdict(set)
     for row in candidates:
         if row.decision == "merge":
@@ -102,16 +109,33 @@ def unambiguous_merges(candidates):
             partners[row.right_corpus_entity_id].add(row.left_corpus_entity_id)
     separate = {frozenset((row.left_corpus_entity_id, row.right_corpus_entity_id))
                 for row in candidates if row.decision == "separate"}
+
+    def different(a, b):
+        if frozenset((a, b)) in separate:
+            return True
+        return entities is not None and a in entities and b in entities and \
+            keys_fit(entities[a].normalized_keys, entities[b].normalized_keys) is not None
+
     ambiguous = {entity for entity, others in partners.items()
-                 if any(frozenset(pair) in separate for pair in itertools.combinations(sorted(others), 2))}
+                 if any(different(a, b) for a, b in itertools.combinations(sorted(others), 2))}
     return tuple(row.model_copy(update={"decision": "abstain",
-                 "reason": "the shorter name fits more than one person in this episode"})
+                 "reason": f"the shorter name fits more than one person {where}"})
                  if row.decision == "merge" and ambiguous & {row.left_corpus_entity_id, row.right_corpus_entity_id}
+                 and frozenset((row.left_corpus_entity_id, row.right_corpus_entity_id)) not in fixed
                  else row for row in candidates)
 
 
-def episode_merges(run_id, entities, assignments, unit_assignments, mentions, passages):
-    """Fixed merge decisions for corpus entities whose mentions share one episode entity."""
+def episode_merges(run_id, entities, assignments, unit_assignments, mentions, passages, name_types=frozenset()):
+    """Merge decisions for corpus entities whose mentions share one episode entity.
+
+    These come first at corpus level, because the episode saw the names in their order and
+    context. They are not beyond question, though: an episode entity of the types in
+    ``name_types`` whose names do not all fit one another (identity_refinement.names_fit) was
+    joined by a shared short name only, as when "Muhammad" joined both "Prophet Muhammad" and
+    "Muhammad ibn al-Lait" in one episode. Its corpus entities are then kept apart and the
+    decisions say why, so the error does not spread to every episode that names one of them.
+    The episode folder stays as it is; relations and pronoun links are lifted mention by
+    mention (lift_relations), so each follows the name it was found with."""
     corpus_of = {row.mention_id: row.corpus_entity_id for row in assignments}
     entity_by_id = {row.corpus_entity_id: row for row in entities}
     passage_by_id = {row.passage_id: row for row in passages}
@@ -123,8 +147,16 @@ def episode_merges(run_id, entities, assignments, unit_assignments, mentions, pa
     rows = []
     for unit_id, corpus_ids in sorted(groups.items()):
         ordered = sorted(corpus_ids)
+        misfit = None
+        for left, right in itertools.combinations(ordered, 2):
+            if entity_by_id[left].type in name_types and entity_by_id[right].type in name_types \
+                    and "reviewed" not in (entity_by_id[left].resolution_status, entity_by_id[right].resolution_status):
+                misfit = misfit or keys_fit(entity_by_id[left].normalized_keys, entity_by_id[right].normalized_keys)
         for right in ordered[1:]:
             left_entity, right_entity = entity_by_id[ordered[0]], entity_by_id[right]
+            decision, reason = ("abstain", f"the episode joined names that do not fit each other ({misfit[0]!r} and "
+                                f"{misfit[1]!r}) through a shared short name; kept apart across episodes") \
+                if misfit else ("merge", "already one entity inside the episode")
             rows.append(IdentityCandidateDecision(created_by_run_id=run_id,
                 candidate_id=stable_id("ic", ordered[0], right, "same_episode_entity", unit_id),
                 type=left_entity.type, left_corpus_entity_id=ordered[0], right_corpus_entity_id=right,
@@ -132,7 +164,7 @@ def episode_merges(run_id, entities, assignments, unit_assignments, mentions, pa
                 episode_ids=sorted(set(left_entity.episode_ids) | set(right_entity.episode_ids)),
                 retrieval_methods=["same_episode_entity"], surface_similarity=1.0,
                 lexical_context_similarity=1.0, neighbor_similarity=1.0, combined_score=1.0,
-                decision="merge", reason="already one entity inside the episode",
+                decision=decision, reason=reason,
                 evidence_passage_ids=sorted(evidence[unit_id], key=lambda pid: (
                     passage_by_id[pid].episode_id, passage_by_id[pid].index, pid))))
     return tuple(rows)
@@ -140,11 +172,14 @@ def episode_merges(run_id, entities, assignments, unit_assignments, mentions, pa
 
 def corpus_identities(run_id, corpus_id, mentions, passages, unit_assignments, rules, resolution_config,
                       resolution_fingerprint, refinement_config):
-    """Corpus entities over all episodes, keeping every merge made inside an episode."""
+    """Corpus entities over all episodes. Merges made inside an episode come first and hold,
+    unless the names they joined do not fit one another (see episode_merges)."""
     episode_entities, entities, assignments, decisions, queue = resolve_records(
         run_id, corpus_id, mentions, passages, rules, resolution_config, resolution_fingerprint)
-    fixed = episode_merges(run_id, entities, assignments, unit_assignments, mentions, passages)
-    joined = {frozenset((row.left_corpus_entity_id, row.right_corpus_entity_id)) for row in fixed}
+    name_types = frozenset(refinement_config.candidate_types) if refinement_config.require_fitting_names else frozenset()
+    fixed = episode_merges(run_id, entities, assignments, unit_assignments, mentions, passages, name_types)
+    joined = {frozenset((row.left_corpus_entity_id, row.right_corpus_entity_id)) for row in fixed
+              if row.decision == "merge"}
     candidates = build_decisions(run_id, list(entities), mentions, list(assignments), passages, refinement_config)
     # Bottom up: a corpus-level "separate" can't undo a merge made inside an episode.
     candidates = tuple(row for row in candidates if not (row.decision == "separate" and
@@ -154,12 +189,18 @@ def corpus_identities(run_id, corpus_id, mentions, passages, unit_assignments, r
     # would chain other people into the full name (the Roman Boethius of another episode), so
     # such merges are left out.
     one_word = {e.corpus_entity_id for e in entities if all(len(key.split()) == 1 for key in e.normalized_keys)}
-    anchored = {side for row in fixed for side, other in ((row.left_corpus_entity_id, row.right_corpus_entity_id),
+    anchored = {side for row in fixed if row.decision == "merge"
+                for side, other in ((row.left_corpus_entity_id, row.right_corpus_entity_id),
                 (row.right_corpus_entity_id, row.left_corpus_entity_id)) if side in one_word and other not in one_word}
     candidates = tuple(row.model_copy(update={"decision": "abstain",
                        "reason": "the one-word name stands for a full name in one of the episodes"})
                        if row.decision == "merge" and {row.left_corpus_entity_id, row.right_corpus_entity_id} & anchored
                        else row for row in candidates)
+    if name_types:
+        # A one-word name of one episode that fits two full names of others that do not fit each
+        # other joins neither ("Bacon" with "Roger Bacon" and "Francis Bacon").
+        candidates = unambiguous_merges(candidates, {e.corpus_entity_id: e for e in entities},
+                                        where="across the episodes")
     return refine_records(run_id, list(entities), list(episode_entities), list(assignments), list(decisions),
                           list(queue), fixed + candidates, refinement_config)
 
@@ -210,6 +251,38 @@ def supported_by_namesake(entities, link_decisions, wikidata_candidates, linked_
     return result
 
 
+def retyped_by_namesake(entities, types) -> dict[str, tuple[str, str]]:
+    """Entities linked on their own to an item that entities of another type are linked to as
+    well: "Hildegard of Bingen" typed once as a school next to the person with 78 mentions,
+    "Avicenna" as a school next to the philosopher. The type that holds most of the item's
+    mentions, counted over all its entities, is the item's type; an entity of another type
+    joins it when it was heard with exactly a spelling of one of that type's entities. Before
+    the merge one person can still be many small entities, so they are counted together: a
+    single "Empedocles" in one episode does not become a school because a school "Empedocles"
+    has three mentions. Different things that share an item but not a spelling stay apart, and
+    so does everything when two types hold equally many mentions. Returns
+    {entity ID: (type, QID)}, like supported_by_namesake."""
+    linked = defaultdict(list)
+    for e in entities:
+        if e.type in types and e.link_status == "linked" and e.wikidata_qid:
+            linked[e.wikidata_qid].append(e)
+    result = {}
+    for qid, members in sorted(linked.items()):
+        totals = Counter()
+        for e in members:
+            totals[e.type] += e.mention_count
+        if len(totals) < 2:
+            continue
+        (kind, most), (_, second) = totals.most_common(2)
+        if most == second:
+            continue
+        spellings = {normalize_surface(s) for e in members if e.type == kind for s in e.observed_surfaces}
+        for entity in members:
+            if entity.type != kind and {normalize_surface(s) for s in entity.observed_surfaces} & spellings:
+                result[entity.corpus_entity_id] = (kind, qid)
+    return result
+
+
 def merge_by_wikidata(run_id, entities, assignments, decisions, redirects, identity_candidates,
                       link_decisions, types, supported=None):
     """Entities of the same type with the same confident Wikidata link become one entity
@@ -222,15 +295,17 @@ def merge_by_wikidata(run_id, entities, assignments, decisions, redirects, ident
     decision_of = {row.corpus_entity_id: row.decision_id for row in link_decisions}
     groups = defaultdict(list)
     for entity in entities:
-        if entity.type in types and entity.link_status == "linked" and entity.wikidata_qid:
-            groups[(entity.type, entity.wikidata_qid)].append(entity)
-        elif entity.corpus_entity_id in supported:
+        if entity.corpus_entity_id in supported:
             groups[supported[entity.corpus_entity_id]].append(entity)
+        elif entity.type in types and entity.link_status == "linked" and entity.wikidata_qid:
+            groups[(entity.type, entity.wikidata_qid)].append(entity)
     target, merged = {}, []
-    for (_, qid), members in sorted(groups.items()):
+    for (kind, qid), members in sorted(groups.items()):
         clusters = []
-        # Linked members first, so the survivor is always one that was linked on its own.
-        for entity in sorted(members, key=lambda e: (e.link_status == "linked", canonical_rank(e)), reverse=True):
+        # Linked members of the group's own type first, so the survivor is always one that was
+        # linked on its own and keeps its type.
+        for entity in sorted(members, key=lambda e: (e.link_status == "linked", e.type == kind, canonical_rank(e)),
+                             reverse=True):
             home = next((cluster for cluster in clusters if not any(
                 frozenset((entity.corpus_entity_id, other.corpus_entity_id)) in separate for other in cluster)), None)
             if home is None:
@@ -286,19 +361,58 @@ def unit_map(unit_assignments, assignments) -> dict[str, str]:
     return {unit: max(sorted(counts), key=lambda value: counts[value]) for unit, counts in votes.items()}
 
 
-def lift_coreference(links, units):
-    return [row.model_copy(update={"corpus_entity_id": units[row.corpus_entity_id]})
-            if row.corpus_entity_id else row for row in links]
+def lift_coreference(links, units, corpus_of_mention=None):
+    """Pronoun links from episode entities to corpus entities.
+
+    With ``corpus_of_mention`` a link follows the named mentions of its cluster (its anchors):
+    one corpus entity among them and it links to that one; more than one, which happens only when
+    the corpus kept apart names the episode had joined, and it abstains, because the pronoun no
+    longer says who is meant. Without anchors it follows its episode entity."""
+    out = []
+    for row in links:
+        if not row.corpus_entity_id:
+            out.append(row)
+            continue
+        targets = {corpus_of_mention[m] for m in row.anchor_mention_ids if m in corpus_of_mention} \
+            if corpus_of_mention is not None else set()
+        if len(targets) > 1:
+            out.append(row.model_copy(update={"corpus_entity_id": None, "decision": "abstain",
+                                              "reason": "ambiguous_person_anchors"}))
+        else:
+            out.append(row.model_copy(update={"corpus_entity_id": targets.pop() if targets else units[row.corpus_entity_id]}))
+    return out
 
 
-def lift_relations(run_id, candidates, units):
+def lift_relations(run_id, candidates, units, corpus_of_mention=None, corpus_of_reference=None):
     """Relation candidates between corpus entities, grouped into assertions.
+
+    Each endpoint follows its own mention (``corpus_of_mention``), and a pronoun endpoint the
+    lifted pronoun link (``corpus_of_reference``, None when that link abstained). Where an episode
+    entity was split at corpus level this keeps every relation with the name it was found with;
+    a pronoun endpoint that no longer has one person becomes "endpoint_unresolved" and is not
+    remapped by guess. Without the maps, endpoints follow their episode entity (``units``).
 
     Both directions of a proposal stay, the NLI check decides between them.
     """
+    def endpoint(entity_id, mention_id, kind):
+        if kind == "coreference_reference" and corpus_of_reference is not None and mention_id in corpus_of_reference:
+            return corpus_of_reference[mention_id]
+        if kind == "mention" and corpus_of_mention is not None and mention_id in corpus_of_mention:
+            return corpus_of_mention[mention_id]
+        return units[entity_id]
+
     lifted = []
     for row in candidates:
-        head, tail = units[row.head_corpus_entity_id], units[row.tail_corpus_entity_id]
+        head = endpoint(row.head_corpus_entity_id, row.head_mention_id, row.head_endpoint_kind)
+        tail = endpoint(row.tail_corpus_entity_id, row.tail_mention_id, row.tail_endpoint_kind)
+        if head is None or tail is None:
+            update = {"head_corpus_entity_id": head or units[row.head_corpus_entity_id],
+                      "tail_corpus_entity_id": tail or units[row.tail_corpus_entity_id]}
+            if row.decision == "accepted":
+                update.update(decision="endpoint_unresolved",
+                              reason="a pronoun endpoint lost its single antecedent when the corpus split its entity")
+            lifted.append(row.model_copy(update=update))
+            continue
         update = {"head_corpus_entity_id": head, "tail_corpus_entity_id": tail}
         if row.decision == "accepted" and head == tail:
             update.update(decision="self_relation", reason="both mentions resolve to the same CorpusEntity")

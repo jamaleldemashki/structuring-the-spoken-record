@@ -296,6 +296,14 @@ def test_episode_selection_by_code(corpus):
         select_episodes(setup, codes, "HoP 2-1")
 
 
+def test_an_episode_in_parts_is_selected_by_its_number():
+    """HoP 300 was published as 300a and 300b: both are one number, and both are taken."""
+    root = Path(__file__).resolve().parents[1]
+    config, setup = load_corpus(root, "config/hop.json")
+    codes = [row.code for row in select_episodes(setup, config.episode_codes, "HoP 299-301")]
+    assert codes == ["HOP 299", "HOP 300a", "HOP 300b", "HOP 301"]
+
+
 def test_a_changed_transcript_is_refused_until_the_audit_is_updated(corpus):
     root, _ = corpus
     (root / "HoP/01_whisper/HoP001.json").write_bytes(transcript(["Something else entirely. "] * 6))
@@ -404,3 +412,42 @@ def test_selection_pairs_each_episode_with_its_own_folder():
     rows = selection_rows(chosen, episodes)
     assert [(r["code"], r["episode_id"]) for r in rows] == [("HoP 230", "ep-hop"), ("HAP 54", "ep-hap")]
     assert rows[0]["episode_folder_sha256"] == sha256(json.dumps({"source_path": "HoP/HoP230.json"}).encode())
+
+
+def test_a_run_stopped_after_linking_resumes_without_redoing_merge_and_link(corpus, monkeypatch):
+    import spoken_record.build as build
+    root, steps = corpus
+
+    def broken_facts(config):
+        raise RuntimeError("synthetic failure after linking")
+    with pytest.raises(RuntimeError, match="after linking"):
+        update(root, "corpus.json", "HoP 1-2", "resumed", loaders={**loaders(), "facts": broken_facts}, progress=quiet)
+    checkpoint = root / build.CHECKPOINT_ROOT / "resumed.pickle"
+    assert checkpoint.is_file() and not (root / "data/builds/resumed").exists()
+
+    real, runs = build.merge_and_link, []
+    monkeypatch.setattr(build, "merge_and_link", lambda *args: runs.append(1) or real(*args))
+    update(root, "corpus.json", "HoP 1-2", "resumed", loaders=loaders(), progress=quiet)
+    assert runs == [] and not checkpoint.exists()
+    # Same result as a run without a stop.
+    update(root, "corpus.json", "HoP 1-2", "straight", loaders=loaders(), progress=quiet)
+    manifest = json.loads((root / "data/builds/straight/manifest.json").read_bytes())
+    strip = lambda name, data: data.replace(b"straight", b"resumed") if name == "summary.json" else data
+    assert {k: strip(k, v) for k, v in web_data(root, "straight").items()} == web_data(root, "resumed")
+    assert runs == [1] and manifest
+
+
+def test_a_checkpoint_is_not_used_after_the_linking_settings_change(corpus, monkeypatch):
+    import spoken_record.build as build
+    root, steps = corpus
+
+    def broken_facts(config):
+        raise RuntimeError("synthetic failure after linking")
+    with pytest.raises(RuntimeError):
+        update(root, "corpus.json", "HoP 1", "changed", loaders={**loaders(), "facts": broken_facts}, progress=quiet)
+    # Any edit of the file counts, here one that leaves the values as they were.
+    (root / steps["link"]).write_bytes((root / steps["link"]).read_bytes() + b"\n")
+    real, runs = build.merge_and_link, []
+    monkeypatch.setattr(build, "merge_and_link", lambda *args: runs.append(1) or real(*args))
+    update(root, "corpus.json", "HoP 1", "changed", loaders=loaders(), progress=quiet)
+    assert runs == [1]

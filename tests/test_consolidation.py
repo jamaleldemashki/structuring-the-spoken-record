@@ -299,3 +299,200 @@ def test_merges_made_inside_episodes_are_kept_even_beyond_the_cluster_limit():
     components, decisions = consistent_components(entities, fixed, 2)
     assert len(components.members[components.find("ce-0")]) == 5
     assert all(row.decision == "merge" for row in decisions)
+
+
+# Names that do not fit each other (identity_refinement.names_fit). The regression cases come from
+# the archive: in HoP 320 "Muhammad" joined both "Muhammad ibn al-Lait" and "Prophet Muhammad", and
+# the build then pulled "Prophet Muhammad" of 13 other episodes into al-Lait.
+
+def corpus_episodes(texts, names):
+    """Passages, mentions and the episode merges of several episodes, one passage per sentence."""
+    passages, mentions, units = [], [], []
+    for episode_id, sentences in texts.items():
+        local_passages, local_mentions = episode(sentences, names)
+        local_passages = [p.model_copy(update={"passage_id": f"{episode_id}-{p.passage_id}", "episode_id": episode_id,
+                                               "transcript_version_id": f"t-{episode_id}"}) for p in local_passages]
+        local_mentions = [m.model_copy(update={"mention_id": f"{episode_id}-{m.mention_id}", "episode_id": episode_id,
+                                               "transcript_version_id": f"t-{episode_id}",
+                                               "passage_ids": [f"{episode_id}-{pid}" for pid in m.passage_ids]})
+                          for m in local_mentions]
+        passages += local_passages
+        mentions += local_mentions
+        units += [(episode_id, local_passages, local_mentions)]
+    return passages, mentions, units
+
+
+def merges_of(units, settings):
+    rows = []
+    for episode_id, local_passages, local_mentions in units:
+        rows += consolidate_episode("test", "hop", episode_id, local_mentions, local_passages, [], RESOLUTION, "fp",
+                                    settings)[2]
+    return rows
+
+
+def test_names_fit_only_when_one_contains_the_other_at_its_start_or_end():
+    from spoken_record.identity_refinement import names_fit
+    assert names_fit("Aquinas", "Thomas Aquinas") and names_fit("Thomas Aquinas", "Saint Thomas Aquinas")
+    assert names_fit("Alexander", "Alexander of Hales") and names_fit("J. S. Mill", "John Stuart Mill")
+    assert not names_fit("Prophet Muhammad", "Muhammad ibn al-Lait")
+    assert not names_fit("Roger Bacon", "Francis Bacon") and not names_fit("Pope Gregory", "Gregory of Nyssa")
+    assert not names_fit("Aquinas", "Saint Thomas")
+
+
+def test_a_short_name_that_fits_two_names_that_do_not_fit_each_other_joins_neither():
+    text = ["Muhammad ibn al-Lait wrote a refutation. ", "He discussed the Prophet Muhammad at length. ",
+            "Muhammad was praised. "]
+    passages, mentions = episode(text, ["Muhammad ibn al-Lait", "Prophet Muhammad", "Muhammad"])
+    settings = within_episode()
+    _, entities, _ = consolidate_episode("test", "hop", "ep", mentions, passages, [], RESOLUTION, "fp", settings)
+    assert sorted(e.canonical_label for e in entities) == ["Muhammad", "Muhammad ibn al-Lait", "Prophet Muhammad"]
+    # The older rule chained all three into one person.
+    older = settings.model_copy(update={"require_fitting_names": False})
+    _, chained, _ = consolidate_episode("test", "hop", "ep", mentions, passages, [], RESOLUTION, "fp", older)
+    assert len(chained) == 1
+
+
+def test_a_short_name_that_fits_one_person_still_joins_it():
+    text = ["Saint Thomas Aquinas was a Dominican. ", "Thomas Aquinas taught in Paris. ", "Aquinas wrote the Summa. "]
+    passages, mentions = episode(text, ["Saint Thomas Aquinas", "Thomas Aquinas", "Aquinas"])
+    _, entities, _ = consolidate_episode("test", "hop", "ep", mentions, passages, [], RESOLUTION, "fp", within_episode())
+    assert [e.canonical_label for e in entities] == ["Saint Thomas Aquinas"]
+
+
+def test_an_episode_merge_of_names_that_do_not_fit_is_undone_across_episodes():
+    texts = {"ep-320": ["Muhammad ibn al-Lait wrote a refutation. ", "He discussed the Prophet Muhammad. ",
+                        "Muhammad was praised. "],
+             "ep-301": ["The Prophet Muhammad received the revelation. ", "Muhammad preached in Mecca. "],
+             "ep-302": ["The Prophet Muhammad died in Medina. "]}
+    names = ["Muhammad ibn al-Lait", "Prophet Muhammad", "Muhammad"]
+    passages, mentions, units = corpus_episodes(texts, names)
+    settings = within_episode()
+    # The episode folders were made with the older rule, which chained the names in ep-320.
+    stale = merges_of(units, settings.model_copy(update={"require_fitting_names": False}))
+    mentions = sorted(mentions, key=lambda m: m.mention_id)
+    entities, assignments, _, _, _, candidates = corpus_identities("test", "hop", mentions, passages, stale, [],
+                                                                    RESOLUTION, "fp", settings)
+    lait = next(e for e in entities if "muhammad ibn al-lait" in e.normalized_keys)
+    prophet = next(e for e in entities if "prophet muhammad" in e.normalized_keys)
+    assert lait.corpus_entity_id != prophet.corpus_entity_id
+    assert lait.episode_ids == ["ep-320"] and lait.normalized_keys == ["muhammad ibn al-lait"]
+    assert prophet.episode_ids == ["ep-301", "ep-302", "ep-320"]
+    undone = [row for row in candidates if row.retrieval_methods == ["same_episode_entity"] and row.decision == "abstain"]
+    assert undone and "do not fit" in undone[0].reason
+    # With the older rule at corpus level the chain spreads to every episode, as in the archive.
+    older = settings.model_copy(update={"require_fitting_names": False})
+    entities, *_ = corpus_identities("test", "hop", mentions, passages, stale, [], RESOLUTION, "fp", older)
+    chained = next(e for e in entities if "muhammad ibn al-lait" in e.normalized_keys)
+    assert chained.episode_ids == ["ep-301", "ep-302", "ep-320"]
+
+
+def test_a_chain_of_fitting_merges_does_not_join_two_names_that_do_not_fit():
+    from types import SimpleNamespace
+    from spoken_record.identity_refinement import consistent_components
+    from test_identity_refinement import entity
+    entities = [entity("ce-a", "Gregory of Nyssa", "ep-1"), entity("ce-b", "Gregory", "ep-2"),
+                entity("ce-c", "Pope Gregory", "ep-3")]
+
+    def merge(left, right):
+        return SimpleNamespace(decision="merge", left_corpus_entity_id=left, right_corpus_entity_id=right,
+                               retrieval_methods=["person_name_containment"],
+                               model_copy=lambda update, l=left, r=right: SimpleNamespace(
+                                   left_corpus_entity_id=l, right_corpus_entity_id=r, **update))
+    components, decisions = consistent_components(entities, (merge("ce-a", "ce-b"), merge("ce-b", "ce-c")), 8,
+                                                  frozenset({"Person"}))
+    assert components.find("ce-a") == components.find("ce-b") != components.find("ce-c")
+    assert decisions[1].decision == "abstain" and "'gregory of nyssa' and 'pope gregory'" in decisions[1].reason
+
+
+def test_relations_follow_their_own_mention_when_an_episode_entity_is_split():
+    def candidate(cid, head_kind, head_mention):
+        return RelationCandidate(created_by_run_id="test", candidate_id=cid, episode_id="ep-1",
+            passage_id="p-ep-1", context_char_start=0, context_char_end=40, head_mention_id=head_mention,
+            tail_mention_id="m-ali", head_endpoint_kind=head_kind, head_corpus_entity_id="eu-muhammad",
+            tail_corpus_entity_id="eu-ali", head_text="Muhammad", tail_text="Ali", head_char_start=0,
+            head_char_end=8, tail_char_start=20, tail_char_end=23, prompt_label="influenced", score=.5,
+            canonical_predicate="influenced_by", decision="accepted", reason="test")
+
+    units = {"eu-muhammad": "ce-lait", "eu-ali": "ce-ali"}
+    corpus_of_mention = {"m-prophet": "ce-prophet", "m-lait": "ce-lait", "m-ali": "ce-ali"}
+    rows = [candidate("rel-1", "mention", "m-prophet"), candidate("rel-2", "mention", "m-lait"),
+            candidate("rel-3", "coreference_reference", "r-he")]
+    lifted, assertions = lift_relations("test", rows, units, corpus_of_mention, {"r-he": None})
+    by_id = {row.candidate_id: row for row in lifted}
+    assert by_id["rel-1"].head_corpus_entity_id == "ce-prophet" and by_id["rel-2"].head_corpus_entity_id == "ce-lait"
+    # The pronoun no longer says which of the two is meant, so its relation is not remapped by guess.
+    assert by_id["rel-3"].decision == "endpoint_unresolved"
+    assert sorted(a.subject_corpus_entity_id for a in assertions) == ["ce-lait", "ce-prophet"]
+
+
+def test_a_pronoun_link_abstains_when_its_named_mentions_were_split():
+    from spoken_record.coreference_models import CoreferenceLink
+    from spoken_record.consolidation import lift_coreference
+    link = CoreferenceLink(created_by_run_id="t", reference_id="r-1", episode_id="ep", transcript_version_id="t",
+                           cluster_id="c", char_start=50, char_end=52, text="he", reference_kind="third_person_pronoun",
+                           passage_ids=["p"], anchor_mention_ids=["m-1", "m-2"], episode_entity_ids=["ee"],
+                           corpus_entity_id="eu-1", decision="linked", reason="single_corpus_entity")
+    [kept] = lift_coreference([link], {"eu-1": "ce-1"}, {"m-1": "ce-1", "m-2": "ce-1"})
+    [split] = lift_coreference([link], {"eu-1": "ce-1"}, {"m-1": "ce-1", "m-2": "ce-2"})
+    assert kept.corpus_entity_id == "ce-1" and kept.decision == "linked"
+    assert split.corpus_entity_id is None and split.decision == "abstain" and split.reason == "ambiguous_person_anchors"
+
+
+def test_spelling_variants_of_one_name_are_not_kept_apart_as_two_people():
+    from spoken_record.identity_refinement import surface_features
+    from test_identity_refinement import entity
+    settings = within_episode()
+    pairs = [("William of Occam", "William of Ockham"), ("Gilbert de Poitiers", "Gilbert of Poitiers"),
+             ("Abu Bakr al-Razi", "Abu Bakr Ar-Razi"), ("Alexander of Aphrodisias", "Alexandros of Aphrodisias"),
+             ("Maximus Confessor", "Maximus the Confessor"), ("Pico de la Mirandola", "Pico della Mirandola"),
+             ("John Damascus", "John of Damascus"), ("al-Avicenna", "Ibn Avicenna"),
+             ("Pico de la Mirandola", "Giovanni Pico della Mirandola"), ("al-Razi", "Abu Bakr Ar-Razi"),
+             ("Pico della Mirandola", "Pico delle Mirandola"), ("Joost van den Vondel", "Joost van der Vondel")]
+    for left, right in pairs:
+        _, contradictions, _ = surface_features(entity("a", left, "ep-1"), entity("b", right, "ep-2"), settings)
+        assert not contradictions, (left, right)
+    # Different words are still two people, and the older setting keeps every difference.
+    for left, right in [("John Locke", "Gary Locke"), ("Roger Bacon", "Francis Bacon"), ("John Buridan", "Jean Buridan"),
+                        ("Roger Swineshead", "Richard Swineshead"), ("John the Scot", "Michael the Scot"),
+                        ("Giovanni Pico della Mirandola", "Gianfrancesco Pico della Mirandola")]:
+        _, contradictions, _ = surface_features(entity("a", left, "ep-1"), entity("b", right, "ep-2"), settings)
+        assert contradictions, (left, right)
+    older = settings.model_copy(update={"person_variant_similarity_floor": None})
+    _, contradictions, _ = surface_features(entity("a", "William of Occam", "ep-1"),
+                                            entity("b", "William of Ockham", "ep-2"), older)
+    assert contradictions == ("conflicting_person_qualifier",)
+
+
+def test_a_linked_namesake_typed_as_something_else_joins_the_larger_entity_of_the_same_item():
+    from spoken_record.consolidation import merge_by_wikidata, retyped_by_namesake
+    person = linked("ce-1", "Hildegard of Bingen", "ep-1", "Q70991").model_copy(update={"mention_count": 78})
+    school = linked("ce-2", "Hildegard of Bingen", "ep-2", "Q70991", kind="School")
+    religion = linked("ce-3", "Islamic religion", "ep-3", "Q432", kind="School").model_copy(update={"mention_count": 66})
+    language = linked("ce-4", "Islam", "ep-4", "Q432", kind="Language")
+    entities = [person, school, religion, language]
+    supported = retyped_by_namesake(entities, ["Person", "School", "Language"])
+    # "Islam" was never heard as "Islamic religion", so a shared item alone does not join them.
+    assert supported == {"ce-2": ("Person", "Q70991")}
+    merged, _, _, redirects = merge_by_wikidata("t", entities, [], [], [], (),
+        [link_decision(e.corpus_entity_id) for e in entities], ["Person", "School", "Language"], supported)
+    hildegard = next(e for e in merged if e.corpus_entity_id == "ce-1")
+    assert hildegard.type == "Person" and hildegard.episode_ids == ["ep-1", "ep-2"]
+    assert [(r.from_corpus_entity_id, r.to_corpus_entity_id) for r in redirects] == [("ce-2", "ce-1")]
+
+
+def test_one_person_still_in_many_small_entities_is_not_retyped_by_a_school_of_a_few_mentions():
+    from spoken_record.consolidation import merge_by_wikidata, retyped_by_namesake
+    # Before the merge "Empedocles" is one entity per episode, each with one or two mentions; a
+    # school "Empedocles" with three is larger than each of them but not than all together.
+    people = [linked(f"ce-p{i}", "Empedocles", f"ep-{i}", "Q83375").model_copy(update={"mention_count": 1 + i % 2})
+              for i in range(6)]
+    school = linked("ce-s", "Empedocles", "ep-9", "Q83375", kind="School").model_copy(update={"mention_count": 3})
+    entities = [*people, school]
+    supported = retyped_by_namesake(entities, ["Person", "School"])
+    assert supported == {"ce-s": ("Person", "Q83375")}
+    merged, _, _, _ = merge_by_wikidata("t", entities, [], [], [], (),
+        [link_decision(e.corpus_entity_id) for e in entities], ["Person", "School"], supported)
+    assert [(e.type, e.mention_count, len(e.episode_ids)) for e in merged] == [("Person", 12, 7)]
+    # Two types holding equally many mentions stay as they are.
+    even = [linked("ce-a", "Empedocles", "ep-1", "Q83375").model_copy(update={"mention_count": 3}), school]
+    assert retyped_by_namesake(even, ["Person", "School"]) == {}

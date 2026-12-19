@@ -73,7 +73,9 @@ def close(heard: str, written: str) -> bool:
     """A spelling error, not another word: near enough, and both words long enough."""
     if heard == written or min(len(heard), len(written)) < MIN_LETTERS:
         return False
-    return edit_distance(heard, written) <= max(1, len(written) // LETTERS_PER_EDIT)
+    allowed = max(1, len(written) // LETTERS_PER_EDIT)
+    # The distance is at least the difference in length, so most words need no table at all.
+    return abs(len(heard) - len(written)) <= allowed and edit_distance(heard, written) <= allowed
 
 
 def title_runs(titles: list[str]) -> dict[int, dict[tuple[str, ...], tuple[str, str]]]:
@@ -90,17 +92,31 @@ def title_runs(titles: list[str]) -> dict[int, dict[tuple[str, ...], tuple[str, 
     return runs
 
 
-def spelling_for(heard: tuple[str, ...], runs) -> tuple[str, str] | None:
+def run_index(runs) -> dict[tuple[int, int, tuple[str, ...]], list[tuple[str, ...]]]:
+    """The title runs by their size, one word position and the other words: the runs a heard
+    name of that size can differ from in that one position. So a heard name is compared only
+    with the runs that equal it in all other words, not with every run of its size."""
+    index = defaultdict(list)
+    for size, same_size in runs.items():
+        for written_key in same_size:
+            for i in range(size):
+                index[(size, i, written_key[:i] + written_key[i + 1:])].append(written_key)
+    return index
+
+
+def spelling_for(heard: tuple[str, ...], runs, index=None) -> tuple[str, str] | None:
     """The one title spelling of a heard name, or None when there is none or more than one,
-    or when a title already spells it exactly this way."""
+    or when a title already spells it exactly this way. ``index`` (run_index) only makes it faster."""
     same_size = runs.get(len(heard), {})
     if heard in same_size:
         return None
+    if index is None:
+        index = run_index({len(heard): same_size})
     found = {}
-    for written_key, (written, title) in same_size.items():
-        differing = [i for i, (a, b) in enumerate(zip(heard, written_key)) if a != b]
-        if len(differing) == 1 and close(heard[differing[0]], written_key[differing[0]]):
-            found.setdefault(written_key, (written, title))
+    for i in range(len(heard)):
+        for written_key in index.get((len(heard), i, heard[:i] + heard[i + 1:]), ()):
+            if written_key[i] != heard[i] and close(heard[i], written_key[i]):
+                found.setdefault(written_key, same_size[written_key])
     return next(iter(found.values())) if len(found) == 1 else None
 
 
@@ -112,24 +128,36 @@ def title_alias_rules(corpus_id: str, titles: list[str], mentions, reviewed: lis
     the two can't disagree.
     """
     runs = title_runs(titles)
+    index, known = run_index(runs), {}
     reviewed_keys = {(rule.type, value): rule for rule in reviewed if rule.decision == "merge"
                      for value in rule_keys(rule)}
     covered = {(rule.type, value) for rule in reviewed for value in rule_keys(rule)}
     groups: dict[tuple[str, str], dict] = {}
-    found = []
+    heard_names = []
     for mention in sorted(mentions, key=lambda m: m.mention_id):
         if mention.type not in TYPES:
             continue
         heard = words(mention.text)
-        if not heard or (mention.type, normalize_surface(mention.text)) in covered:
-            continue
-        match = spelling_for(key(heard), runs)
-        if match is not None:
-            found.append((mention, key(heard), match))
+        if heard and (mention.type, normalize_surface(mention.text)) not in covered:
+            heard_names.append((mention, key(heard)))
+
+    def match_of(heard_key):
+        if heard_key not in known:
+            known[heard_key] = spelling_for(heard_key, runs, index)
+        return known[heard_key]
+
+    found = [(mention, heard_key, match) for mention, heard_key in heard_names
+             if len(heard_key) > 1 and (match := match_of(heard_key)) is not None]
     # The single words that a longer name corrected: heard word to written word.
     supported = {(mention.type, heard_key[i], key(words(match[0]))[i])
-                 for mention, heard_key, match in found if len(heard_key) > 1
+                 for mention, heard_key, match in found
                  for i in range(len(heard_key)) if heard_key[i] != key(words(match[0]))[i]}
+    # A single word is only corrected with such support, so only those words are looked up.
+    words_with_support = {(entity_type, heard) for entity_type, heard, _ in supported}
+    found += [(mention, heard_key, match) for mention, heard_key in heard_names
+              if len(heard_key) == 1 and (mention.type, heard_key[0]) in words_with_support
+              and (match := match_of(heard_key)) is not None]
+    found.sort(key=lambda row: row[0].mention_id)
     for mention, heard_key, (written, title) in found:
         if len(heard_key) == 1 and (mention.type, heard_key[0], key(words(written))[0]) not in supported:
             continue
@@ -142,8 +170,13 @@ def title_alias_rules(corpus_id: str, titles: list[str], mentions, reviewed: lis
     rules = []
     for (entity_type, written_key), group in sorted(groups.items()):
         joined = reviewed_keys.get((entity_type, written_key))
-        aliases = sorted({a for a in group["aliases"] if normalize_surface(a) != written_key},
-                         key=lambda value: (normalize_surface(value), value))
+        # One alias per identity key: a rule compares keys, so "Kilwordby" and "kilwordby" are
+        # the same alias, and a rule must not list one key twice.
+        by_key: dict[str, str] = {}
+        for alias in sorted(group["aliases"]):
+            if (alias_key := normalize_surface(alias)) != written_key:
+                by_key.setdefault(alias_key, alias)
+        aliases = [by_key[k] for k in sorted(by_key)]
         rules.append(AliasRule(alias_id=stable_id("alias-title", corpus_id, entity_type, written_key),
             corpus_id=corpus_id, type=entity_type,
             identity_id=joined.identity_id if joined else f"{corpus_id}-title-{entity_type.lower()}-{written_key}",
