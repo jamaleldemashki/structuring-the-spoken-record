@@ -1,10 +1,12 @@
 import { buildIndex, loadDataset } from "./data.ts";
-import { defaultFilters, entityVisible, linksInView, livedActive, livedSelection, visiblePassages, type Filters } from "./filters.ts";
+import { defaultFilters, entityVisible, linksInView, livedActive, livedSelection, mentionsInView, visiblePassages, type Filters } from "./filters.ts";
 import { loadSettings, saveSettings } from "./forces.ts";
 import { player } from "./player.svelte.ts";
+import { leavingPage } from "./scope.ts";
+import type { Lens } from "./discover/data.ts";
 import type { Mode, PathResult } from "./graph.ts";
 import { hiddenItems, pairKey, replay, sceneEdges, sharedPartners, type Step } from "./scene.ts";
-import { applyShares, drawnLinks, hiddenLinks, nextStep, portionOf, rankPartners, SHARE_STEP } from "./strength.ts";
+import { ALONE, applyShares, drawnLinks, hiddenLinks, nextStep, portionOf, rankPartners, SHARE_STEP } from "./strength.ts";
 import { readRoute, samePage, writeRoute, type Route } from "./route.ts";
 import { findPath } from "./graph.ts";
 import { axisLength, episodeLinks, itemPositions, itemsOfEpisodes, publicationScale, type EpisodeLink } from "./episodes.ts";
@@ -14,7 +16,7 @@ import { loadIndex, loadModel } from "./meaning.ts";
 import { passageAt, timedWords } from "./follow.ts";
 import type { Dataset, Edge, Index } from "./types.ts";
 
-export type View = "start" | "explore" | "results" | "timeline" | "episodes";
+export type View = "start" | "explore" | "results" | "timeline" | "episodes" | "discover";
 /** How much of the archive the whole map draws. */
 export type Detail = "main" | "more" | "all";
 export const DETAIL_SIZE: Record<Exclude<Detail, "all">, number> = { main: 150, more: 450 };
@@ -50,16 +52,37 @@ class AppState {
   idx = $derived(this.ds ? buildIndex(this.ds) : null);
   filters = $state.raw<Filters | null>(null);
   vp = $derived(this.ds && this.idx && this.filters ? visiblePassages(this.ds, this.idx, this.filters) : new Set<string>());
-  /** Every link inside the filters. */
+  /** Every link inside the filters, without the weak "discussed together" pairs unless they are asked for. */
   allLinks = $derived(this.ds && this.idx && this.filters ? linksInView(this.ds, this.idx, this.vp, this.filters) : []);
-  /** The links of the calm starting picture (strength.ts). */
-  edges = $derived(this.filters ? drawnLinks(this.allLinks, this.filters.share) : []);
+  /** How often each item is named in the passages in view: what the strongest "view on" is chosen by. */
+  mentions = $derived(this.idx ? mentionsInView(this.idx, this.vp) : () => 0);
+  /**
+   * The links of the calm starting picture (strength.ts), chosen among the topics the map shows:
+   * scope and filters first, then the order, then the allowance. Chosen on the whole graph and cut to
+   * the scope afterwards, a topic would lose the specific partners it ranks first and stand alone.
+   * The choice is made again when the filters or the scope change, never when the level moves.
+   */
+  edges = $derived.by(() => {
+    if (!this.filters) return [];
+    const scope = this.mapTopics;
+    return drawnLinks(scope ? this.allLinks.filter((e) => scope.has(e.source) && scope.has(e.target)) : this.allLinks, this.filters.share,
+      this.mentions);
+  });
   /** Per item its partners, strongest first. */
-  ranked = $derived(rankPartners(this.allLinks, (id) => this.idx?.entity.get(id)?.mention_count ?? 0));
+  ranked = $derived(rankPartners(this.allLinks, this.mentions));
+  /** The level a selected item or a new exploration starts at (site settings). */
+  itemLevel = $derived(this.ds?.site.co_discussed_item_level ?? 0);
   /** Shares chosen for single items on the whole map. An exploration keeps them in its steps. */
   mapShares = $state.raw(new Map<string, number>());
-  /** The starting picture with those choices applied. */
-  drawn = $derived(applyShares(this.edges, this.ranked, this.mapShares));
+  /**
+   * The starting picture with those choices applied. A selected topic without a level of its own is
+   * drawn at the item level (step 0 for HoP, its named relations); its slider asks for more. Only its links change; the partners drawn are those the map already shows.
+   */
+  drawn = $derived.by(() => {
+    const focus = this.visibleFocus;
+    const fresh = focus && !this.mapShares.has(focus);
+    return applyShares(this.edges, this.ranked, fresh ? new Map([...this.mapShares, [focus, this.itemLevel]]) : this.mapShares);
+  });
   /** One link per item and episode that names it. Kept apart from `edges`, see episodes.ts. */
   links = $derived(this.ds && this.idx && this.filters ? episodeLinks(this.ds, this.idx, this.vp, this.filters) : []);
   // Not every podcast has everything. What is missing is left out of the interface.
@@ -105,14 +128,25 @@ class AppState {
     return e && this.filters && entityVisible(e, this.idx!, this.vp, this.filters) ? e.id : null;
   });
 
-  view = $state<View>("start");
+  // The page. Changing it closes what belongs to the page left (scope.ts), wherever the change comes from.
+  #view = $state<View>("start");
+  get view(): View { return this.#view; }
+  set view(next: View) {
+    Object.assign(this.ui, leavingPage(this.#view, next, this.ui));
+    if (next !== this.#view) { this.pointed = null; this.cameFrom = this.#view; this.pageTurns++; }
+    this.#view = next;
+  }
+  /** The page left last, and how many times the page has changed: read in the same update as the
+   *  new page, so a passage between two pages (App.svelte) is known before anything is drawn. */
+  cameFrom = $state<View | null>(null);
+  pageTurns = $state(0);
   mode = $state<Mode>("full");
   /** The exploration as the user built it, step by step. Empty when there is none. */
   steps = $state.raw<Step[]>([]);
   /** What the steps give over the visible edges, as drawn in "focused" mode. */
   scene = $derived.by(() => {
     if (!this.steps.length || !this.idx || !this.filters) return null;
-    const replayed = replay(this.steps, { links: this.allLinks, ranked: this.ranked, share: this.filters.share, episodeItems: this.episodeItems });
+    const replayed = replay(this.steps, { links: this.allLinks, ranked: this.ranked, share: this.itemLevel, episodeItems: this.episodeItems });
     // The first item can lie outside a filter set later; the rest come from visible edges.
     replayed.nodes = replayed.nodes.filter((id) => entityVisible(this.idx!.entity.get(id)!, this.idx!, this.vp, this.filters!));
     return { ...replayed, edges: sceneEdges(replayed, this.edges, this.ranked) };
@@ -140,8 +174,13 @@ class AppState {
   #asked = 0;
   /** Passage to scroll to and mark when the Episodes view opens. */
   reading = $state<string | null>(null);
+  /** The analytical view shown on the Discover page, and the topic it is centred on. */
+  lens = $state<Lens>("atlas");
+  lensFocus = $state<string | null>(null);
   /** What is open around the content. `full` gives the graph the whole window and changes nothing else. */
   ui = $state({ filtersOpen: false, panelOpen: false, connectOpen: false, full: false, audioOpen: false, threeD: false });
+  /** A topic pointed at outside the graph, in the details or a text. The map lights it and its links. */
+  pointed = $state<string | null>(null);
   /** What the details showed before, for their Back button. */
   panelTrail = $state.raw<Selection[]>([]);
   // The connection on screen was asked for inside an exploration, which it can go back to.
@@ -198,6 +237,7 @@ class AppState {
       case "results": return this.query ? { view: "results", text: this.query.text, open } : { view: "start", open: null };
       case "episodes": return { view: "episodes", episode: this.episode, passage: this.reading, open };
       case "timeline": return { view: "timeline", open };
+      case "discover": return { view: "discover", lens: this.lens, focus: this.lensFocus, open };
       case "explore":
         if (this.path) return { view: "connection", from: this.path.nodes[0], to: this.path.nodes.at(-1)!, open: null };
         if (sel?.kind === "nopath") return { view: "connection", from: sel.from, to: sel.to, open: null };
@@ -232,6 +272,10 @@ class AppState {
       this.view = "episodes";
       if (r.episode && idx.episode.has(r.episode)) this.episode = r.episode;
       this.reading = r.passage && idx.passage.has(r.passage) ? r.passage : null;
+    } else if (r.view === "discover") {
+      this.view = "discover";
+      this.lens = r.lens;
+      this.lensFocus = r.focus;
     } else if (r.view === "explore") {
       this.view = "explore";
       if (r.root && idx.entity.has(r.root)) {
@@ -241,7 +285,10 @@ class AppState {
         } else if (this.steps[0]?.id !== r.root) this.steps = [{ kind: "start", id: r.root }];
         this.mode = "focused";
       } else this.mode = "full";
-    } else this.view = r.view === "timeline" && !this.hasLifespans ? "start" : r.view;
+    } else if (r.view === "start" || (r.view === "timeline" && !this.hasLifespans)) {
+      this.goHome();
+      return;
+    } else this.view = r.view;
     if (known(r.open)) {
       if (idx.episode.has(r.open!)) this.selectEpisode(r.open!);
       else this.selectEntity(r.open!);
@@ -395,8 +442,8 @@ class AppState {
     const seen = new Set(kept.flatMap((s) => (s.kind === "start" || s.kind === "add" ? [s.id] : [])));
     const added = path.nodes.filter((id) => !seen.has(id));
     this.steps = kept.length
-      ? [...kept, ...added.map((id): Step => ({ kind: "add", id, share: 0 }))]
-      : added.map((id, i): Step => ({ kind: i ? "add" : "start", id, share: 0 }));
+      ? [...kept, ...added.map((id): Step => ({ kind: "add", id, share: ALONE }))]
+      : added.map((id, i): Step => ({ kind: i ? "add" : "start", id, share: ALONE }));
     this.path = null;
     this.mode = "focused";
     this.view = "explore";
@@ -417,7 +464,7 @@ class AppState {
       let share = SHARE_STEP / 100;
       while (share < 1 && portionOf(share, total) < TOGETHER_START) share = nextStep(share);
       const step: Step = { kind: "together", id, a, b, share };
-      this.steps = exploring ? [...this.steps, step] : [{ kind: "start", id: a, share: 0 }, step];
+      this.steps = exploring ? [...this.steps, step] : [{ kind: "start", id: a, share: ALONE }, step];
     }
     this.mode = "focused";
     this.view = "explore";
@@ -489,8 +536,9 @@ class AppState {
   }
 
   /**
-   * How much of one item is shown: its own share if it has one, otherwise what the picture
-   * happens to show of it. `total` counts its partners, or for an episode the items it names.
+   * How much of one item is shown: its own level if it has one, otherwise the map's level, which
+   * chose its links. `shown` is what the picture actually shows of it (a link can also come from
+   * its partner's side). `total` counts its partners, or for an episode the items it names.
    */
   shareOf(id: string) {
     if (this.path) {
@@ -503,7 +551,8 @@ class AppState {
     const hiddenNow = Math.min(total, this.more.get(id) ?? 0);
     const own = (this.exploring ? this.scene?.shares : this.mapShares)?.get(id);
     const changed = this.exploring ? this.steps.some((s) => s.kind === "share" && s.id === id && s.share !== null) && own !== undefined : own !== undefined;
-    return { total, shown: total - hiddenNow, share: own ?? (total ? (total - hiddenNow) / total : 0), changed, own: own !== undefined };
+    const start = id === this.visibleFocus ? this.itemLevel : this.filters?.share ?? 0;
+    return { total, shown: total - hiddenNow, share: own ?? start, changed, own: own !== undefined };
   }
 
   /** Chooses how much of this one item is shown. Dragging the slider counts as one step for Back. */
@@ -558,7 +607,8 @@ class AppState {
     const parsed = parseQuestion(text, this.names);
     const ids = parsed.names.map((n) => n.entity.id);
     this.question = { text, names: parsed.names, topics: [], status: "meaning",
-      evidence: ids.length ? rankEvidence(this.idx!, ids, this.vp, null, null) : [] };
+      evidence: ids.length ? rankEvidence(this.idx!, ids, this.vp, null, null, 6,
+        [...new Set(parsed.rest.flatMap((r) => r.split(" ")).filter((w) => w.length > 2))]) : [] };
     this.#show(ids);
     const index = await loadIndex();
     const embed = index && (await loadModel(index.model));
@@ -569,7 +619,9 @@ class AppState {
     const [q, ...rest] = vectors;
     const topics = topicsByMeaning(rest, index.topics, TOPIC_FLOOR).filter((t) => !ids.includes(t.id) && this.idx!.entity.has(t.id)).slice(0, 2);
     const all = [...ids, ...topics.map((t) => t.id)];
-    this.question = { ...this.question, topics, status: "done", evidence: rankEvidence(this.idx!, all, this.vp, q, index.passages) };
+    // The question's own words that named nothing ("soul", "free will") also count, as words.
+    const terms = [...new Set(parsed.rest.flatMap((r) => r.split(" ")).filter((w) => w.length > 2))];
+    this.question = { ...this.question, topics, status: "done", evidence: rankEvidence(this.idx!, all, this.vp, q, index.passages, 6, terms) };
     this.#show(all);
   }
 
@@ -606,15 +658,50 @@ class AppState {
     this.view = "explore";
   }
 
-  startOver() {
+  /**
+   * Home ends the session: the exploration, the selection, a connection, the search and what
+   * plays are let go, so the home page starts clean. Preferences stay (scope.ts).
+   */
+  goHome() {
+    player.stop();
+    this.ui.audioOpen = false;
+    this.path = null;
+    this.closePanel();
     this.question = null;
+    this.query = null;
     this.steps = [];
     this.mapShares = new Map();
     this.focus = null;
     this.selection = null;
     this.path = null;
+    this.connectFrom = null;
+    this.reading = null;
     this.mode = "full";
+    if (this.filters?.only) this.setFilters({ only: null });
+    this.picked = new Set();
     this.view = "start";
+  }
+
+  /**
+   * A page asked for by name (header, home cards): the details of the page left close, the
+   * session goes on. The Map page returns to the exploration under way.
+   */
+  /** Opens an analytical view, centred on a topic if one is given. */
+  discover(lens: Lens, focus: string | null = null) {
+    if (this.view !== "discover") { this.path = null; this.closePanel(); }
+    this.lens = lens;
+    this.lensFocus = focus;
+    this.view = "discover";
+  }
+
+  goTo(view: View) {
+    if (view === "start") return this.goHome();
+    if (view !== this.view) {
+      this.path = null;
+      this.closePanel();
+    }
+    if (view === "explore") this.wholeMapOrExploration();
+    else this.view = view;
   }
 
   /** Back to the results of the last search, as they were. The search does not run again. */
@@ -627,6 +714,8 @@ class AppState {
   /** Leaves an exploration for the whole map. The exploration is kept, to come back to. */
   wholeMap() {
     this.path = null;
+    // The whole map always opens at the starting level: levels chosen for single topics are let go.
+    this.mapShares = new Map();
     this.mode = "full";
     this.view = "explore";
   }

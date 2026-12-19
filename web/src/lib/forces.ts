@@ -23,11 +23,24 @@ export interface GraphSettings {
   gap: number;
   /** Width of the canvas divided by its height, so a free layout can use the shape of the screen. */
   aspect?: number;
+  /**
+   * Room for hubs, 0 to switch off (see "Room for hubs" below). An item with k distinct partners in
+   * the picture has mass 1 + hubCharge x ln(1 + k), divided by the mean mass of the picture; it
+   * pushes and is pushed by that much more, so two hubs push each other by the product.
+   */
+  hubCharge?: number;
+  /** Room around busy items, 0 to switch off (see "Room around busy items" below). */
+  hubRoom?: number;
 }
 
+// Small lights flowing along a relation show its direction (mapLight.ts), so arrowheads start off.
+// Under reduced motion the lights stand still, and the arrowheads are on instead.
+const stillMotion = typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+
 export const DEFAULT_SETTINGS: GraphSettings = {
-  arrows: true, portraits: true, nodeSize: 1, linkThickness: 1,
+  arrows: stillMotion, portraits: true, nodeSize: 1, linkThickness: 1,
   center: 0.3, repel: 10, linkForce: 0.5, linkDistance: 160, gap: 12,
+  hubCharge: 0.7, hubRoom: 1,
 };
 
 const KEY = "graph-settings";
@@ -106,8 +119,8 @@ const WEAK_LINK = 0.08;
 /** Inside a box, only near neighbours push. Pressure from far away would pile items up at its edges. */
 const REACH_IN_BOX = 650;
 
-function charge(s: GraphSettings, boxed: boolean) {
-  const force = forceManyBody<SimNode>().strength(-repelStrength(s.repel));
+function charge(s: GraphSettings, boxed: boolean, mass: (n: SimNode) => number = () => 1) {
+  const force = forceManyBody<SimNode>().strength((n) => -repelStrength(s.repel) * mass(n));
   return boxed ? force.distanceMax(REACH_IN_BOX) : force;
 }
 
@@ -137,18 +150,101 @@ export const repelStrength = (repel: number) => 30 * repel ** 1.4;
 
 const endId = (end: SimLink["source"]) => (typeof end === "object" ? (end as SimNode).id : String(end));
 
+/** Per item the distinct partners it has in the picture. Links to episodes on the line do not count. */
+export function partnersInView(links: SimLink[]): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  for (const l of links) {
+    if (l.weak) continue;
+    const a = endId(l.source), b = endId(l.target);
+    if (!out.has(a)) out.set(a, new Set());
+    if (!out.has(b)) out.set(b, new Set());
+    out.get(a)!.add(b); out.get(b)!.add(a);
+  }
+  return out;
+}
+
+// Room for hubs (ARCHITECTURE.md, "Layout"). With the same push for every node, a hub sits where its
+// links pull it: at the middle of its partners. Two hubs that share partners then share that middle,
+// and their neighbourhoods pile up in one place. So a node's push follows its mass, from the number
+// of distinct partners it has in the picture (not in the whole graph): a hub is pushed out of
+// crowded places, towards room for its neighbourhood, as in ForceAtlas2 (Jacomy et al. 2014). The
+// logarithm keeps the largest hubs in bounds, and dividing by the mean keeps the total push, so the
+// picture is not simply made larger. Measured with scripts/layout-eval.ts; the whole map uses it,
+// an exploration does not (GraphView.svelte), where it cost room for names.
+
+/**
+ * d3's charge with each node's push scaled by its mass, and the push a node feels scaled by its own
+ * mass too, so two nodes push each other by the product of their masses (ForceAtlas2's repulsion).
+ * Barnes-Hut stays as it is: the wrapper only scales what the charge adds to each velocity.
+ */
+function massCharge(s: GraphSettings, boxed: boolean, mass: (n: SimNode) => number) {
+  const base = charge(s, boxed, mass);
+  let nodes: SimNode[] = [], masses: number[] = [];
+  const vx: number[] = [], vy: number[] = [];
+  const force = (alpha: number) => {
+    nodes.forEach((n, i) => { vx[i] = n.vx!; vy[i] = n.vy!; });
+    base(alpha);
+    nodes.forEach((n, i) => { n.vx = vx[i] + (n.vx! - vx[i]) * masses[i]; n.vy = vy[i] + (n.vy! - vy[i]) * masses[i]; });
+  };
+  force.initialize = (all: SimNode[], random: () => number) => {
+    nodes = all;
+    masses = all.map(mass);
+    base.initialize!(all, random);
+  };
+  return force;
+}
+
+/**
+ * mass(v) = (1 + c x ln(1 + k(v))) / mean over the picture. Dividing by the mean keeps the total
+ * push of the picture as it was: hubs get more of it and leaves less, the picture does not grow.
+ */
+function massOf(nodes: SimNode[], k: (id: string) => number, c: number) {
+  const raw = new Map(nodes.map((n) => [n.id, 1 + c * Math.log1p(k(n.id))]));
+  const mean = [...raw.values()].reduce((sum, m) => sum + m, 0) / Math.max(1, raw.size);
+  return (n: SimNode) => (raw.get(n.id) ?? mean) / mean;
+}
+
+/** Partners an item can have before its links grow longer (see linkLength). Measured with
+ *  scripts/layout-eval.ts (HUBS=1 and the standard scenarios): from 8 the calm map got up to 13 %
+ *  more crossings, from 40 a hub opened at detail 6 twice as many; 20 keeps the calm map as it was. */
+const ROOMY_PARTNERS = 20;
+/**
+ * Room around busy items. With one link length for all, the k partners of an item all want to lie
+ * at that distance from it, on a circle far too small for k of them once k reaches the hundreds: they
+ * packed into a ball beside it (2026-12-06). So a link is longer the more partners its busier end has:
+ * the area around an item grows with the number of its partners (the length with its square root),
+ * from ROOMY_PARTNERS on. Only on the whole map (GraphView): in an exploration it added crossings.
+ */
+export function linkLength(s: GraphSettings, partners: number): number {
+  const room = s.hubRoom ?? 0;
+  return s.linkDistance * Math.max(1, 1 + room * (Math.sqrt(partners / ROOMY_PARTNERS) - 1));
+}
+
 export function applyForces(sim: Simulation<SimNode, SimLink>, links: SimLink[], s: GraphSettings) {
   const degree = new Map<string, number>();
   for (const l of links) for (const id of [endId(l.source), endId(l.target)]) degree.set(id, (degree.get(id) ?? 0) + 1);
   const deg = (end: SimLink["source"]) => degree.get(endId(end)) ?? 1;
+  const partners = partnersInView(links);
+  const k = (id: string) => partners.get(id)?.size ?? 0;
+  // A leaf hangs on one partner only. Its place follows from that partner: it is not drawn to the
+  // middle of the picture, and it does not make its partner heavier (massOf), so a topic with
+  // hundreds of leaves keeps its place among its other neighbours and its leaves spread around it.
+  // Two items linked only to each other are not leaves: without the pull to the middle they drifted off.
+  const leaf = (id: string) => k(id) === 1 && k([...partners.get(id)!][0]) > 1;
+  const anchored = (id: string) => [...(partners.get(id) ?? [])].filter((o) => !leaf(o)).length;
+  const nodes = sim.nodes();
+  const boxed = nodes.some((n) => n.box);
+  // On the line of episodes the date and side place items; room for hubs is for free layouts.
+  const hubCharge = boxed ? 0 : s.hubCharge ?? 0;
   sim
-    .force("link", forceLink<SimNode, SimLink>(links).id((n) => n.id).distance(s.linkDistance)
+    .force("link", forceLink<SimNode, SimLink>(links).id((n) => n.id)
+      .distance((l) => linkLength(s, Math.max(k(endId(l.source)), k(endId(l.target)))))
       .strength((l) => (l.weak ? WEAK_LINK : 1) * s.linkForce / Math.min(deg(l.source), deg(l.target))))
-    .force("charge", charge(s, sim.nodes().some((n) => n.box)))
+    .force("charge", hubCharge ? massCharge(s, boxed, massOf(nodes, anchored, hubCharge)) : charge(s, boxed))
     .force("collide", forceCollide<SimNode>((n) => n.r).strength(0.9).iterations(2))
     // Without the line of episodes, a wide screen gets a wide picture: less pull sideways, more up and down.
-    .force("x", forceX<SimNode>((n) => n.tx ?? 0).strength((n) => (n.tx === undefined ? (s.center * 0.1) / (s.aspect ?? 1) : TIME_PULL)))
-    .force("y", forceY<SimNode>((n) => n.ty ?? 0).strength((n) => (n.ty === undefined ? s.center * 0.1 * (s.aspect ?? 1) : SIDE_PULL)))
+    .force("x", forceX<SimNode>((n) => n.tx ?? 0).strength((n) => (n.tx !== undefined ? TIME_PULL : leaf(n.id) ? 0 : (s.center * 0.1) / (s.aspect ?? 1))))
+    .force("y", forceY<SimNode>((n) => n.ty ?? 0).strength((n) => (n.ty !== undefined ? SIDE_PULL : leaf(n.id) ? 0 : s.center * 0.1 * (s.aspect ?? 1))))
     .force("box", stayInBox());
 }
 
@@ -288,10 +384,19 @@ export function seed(nodes: SimNode[], links: SimLink[], known: Map<string, { x:
       const angle = away + (k % 2 ? 1 : -1) * Math.ceil(k / 2) * 0.5;
       n.x = anchor.x! + outward * Math.cos(angle);
       n.y = anchor.y! + outward * Math.sin(angle);
+    } else if (anchor) {
+      // New partners of one placed item fill a disk around it, each with room for itself (a sunflower:
+      // the golden angle, the radius growing with the square root of the count). All at one small
+      // distance, hundreds of them started in one pile and settled as a ball beside it (2026-12-06).
+      const k = fanned.get(anchor.id) ?? 0;
+      fanned.set(anchor.id, k + 1);
+      const angle = k * 2.399963, radius = 2.2 * n.r * Math.sqrt(k + 1) + anchor.r;
+      n.x = anchor.x! + radius * Math.cos(angle);
+      n.y = anchor.y! + radius * Math.sin(angle);
     } else {
-      const angle = i * 2.4, radius = anchor ? 40 : 30 * Math.sqrt(i + 1);
-      n.x = (anchor?.x ?? 0) + radius * Math.cos(angle);
-      n.y = (anchor?.y ?? 0) + radius * Math.sin(angle);
+      const angle = i * 2.4, radius = 30 * Math.sqrt(i + 1);
+      n.x = radius * Math.cos(angle);
+      n.y = radius * Math.sin(angle);
     }
     placed.add(n.id);
     i++;

@@ -6,6 +6,7 @@
 // names alone, only without ranking by meaning.
 import { decodeVectors } from "./ask.ts";
 import { dataBase } from "./data.ts";
+import type { MeaningReply, MeaningRequest } from "./meaning.worker.ts";
 // The CPU build of the ONNX runtime (see vite.config.ts). Importing the files here makes the
 // build ship them; otherwise transformers.js would fetch them from a CDN.
 import ortWasm from "onnxruntime-web/ort-wasm-simd-threaded.wasm?url";
@@ -45,27 +46,58 @@ export function loadIndex(base = dataBase()): Promise<SearchIndex | null> {
 
 /** A function that turns texts into normalized vectors, or null when the model can't load. */
 export function loadModel(model: SearchIndex["model"]): Promise<Embed | null> {
-  embedder ??= (async () => {
-    try {
-      const { env, pipeline } = await import("@huggingface/transformers");
-      // Only the copy served with the app, never the Hugging Face servers.
-      env.allowLocalModels = true;
-      env.allowRemoteModels = false;
-      // The path from the site root, worked out from the page. A relative path would be
-      // resolved against the library's own module, and a full URL is not treated as local.
-      env.localModelPath = new URL("models/", location.href).pathname;
-      if (env.backends.onnx.wasm) env.backends.onnx.wasm.wasmPaths = {
-        wasm: new URL(ortWasm, location.href).href, mjs: new URL(ortModule, location.href).href };
-      const extract = await pipeline("feature-extraction", model.repo_id, { dtype: model.dtype, revision: model.revision });
-      return async (texts: string[]) => {
-        const out = await extract(texts, { pooling: "mean", normalize: true });
-        const flat = out.data as Float32Array, dim = out.dims[1];
-        return texts.map((_, i) => flat.slice(i * dim, (i + 1) * dim));
-      };
-    } catch (err) {
-      console.warn("The sentence model could not be loaded, questions use names only.", err);
-      return null;
-    }
-  })();
+  embedder ??= inWorker(model).catch((err) => {
+    console.warn("The sentence model could not run in a worker, it runs on the page instead.", err);
+    return onPage(model);
+  });
   return embedder;
+}
+
+// Paths from the site root, worked out from the page. A relative path would be resolved against
+// the library's own module, and a full URL is not treated as local.
+const modelPath = () => new URL("models/", location.href).pathname;
+const wasmPaths = () => ({ wasm: new URL(ortWasm, location.href).href, mjs: new URL(ortModule, location.href).href });
+
+/** The model in a worker, so the page keeps moving while it loads and while it answers. */
+function inWorker(model: SearchIndex["model"]): Promise<Embed | null> {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL("./meaning.worker.ts", import.meta.url), { type: "module" });
+    const waiting = new Map<number, (v: Float32Array[] | null) => void>();
+    let next = 0;
+    worker.onerror = (e) => reject(e);
+    worker.onmessage = (ev: MessageEvent<MeaningReply>) => {
+      const m = ev.data;
+      if (m.type === "loaded") {
+        if (!m.ok) { worker.terminate(); reject(new Error(m.error)); return; }
+        resolve((texts) => new Promise((done, fail) => {
+          const id = next++;
+          waiting.set(id, (v) => (v ? done(v) : fail(new Error("The model gave no vectors."))));
+          worker.postMessage({ type: "embed", id, texts } satisfies MeaningRequest);
+        }));
+      } else { waiting.get(m.id)?.(m.vectors); waiting.delete(m.id); }
+    };
+    const w = wasmPaths();
+    worker.postMessage({ type: "load", repo: model.repo_id, dtype: model.dtype, revision: model.revision, modelPath: modelPath(), wasm: w.wasm, mjs: w.mjs } satisfies MeaningRequest);
+  });
+}
+
+/** The model on the page itself, where workers are not available. */
+async function onPage(model: SearchIndex["model"]): Promise<Embed | null> {
+  try {
+    const { env, pipeline } = await import("@huggingface/transformers");
+    // Only the copy served with the app, never the Hugging Face servers.
+    env.allowLocalModels = true;
+    env.allowRemoteModels = false;
+    env.localModelPath = modelPath();
+    if (env.backends.onnx.wasm) env.backends.onnx.wasm.wasmPaths = wasmPaths();
+    const extract = await pipeline("feature-extraction", model.repo_id, { dtype: model.dtype, revision: model.revision });
+    return async (texts: string[]) => {
+      const out = await extract(texts, { pooling: "mean", normalize: true });
+      const flat = out.data as Float32Array, dim = out.dims[1];
+      return texts.map((_, i) => flat.slice(i * dim, (i + 1) * dim));
+    };
+  } catch (err) {
+    console.warn("The sentence model could not be loaded, questions use names only.", err);
+    return null;
+  }
 }

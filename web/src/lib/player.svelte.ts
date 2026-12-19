@@ -115,6 +115,15 @@ export class Player {
     this.#audio?.pause();
   }
 
+  /** Stops and forgets what was playing. The audio of the episode stays loaded, to play again quickly. */
+  stop() {
+    this.#audio?.pause();
+    this.keepPlaying();
+    this.passageId = null;
+    this.failed = false;
+    this.now = 0;
+  }
+
   seek(seconds: number) {
     if (this.#clip && (seconds < this.#clip.start || seconds >= this.#clip.end)) this.keepPlaying();
     if (this.#audio && this.duration) this.#audio.currentTime = Math.max(0, Math.min(this.duration, seconds));

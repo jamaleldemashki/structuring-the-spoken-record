@@ -2,15 +2,21 @@
   // The details of a topic. What the podcast says about it comes first, since that is what people
   // come for. The connections are one tab away.
   import { app } from "../lib/state.svelte.ts";
-  import { entityPassagesInView, evidenceInView } from "../lib/filters.ts";
+  import { edgeVisible, entityPassagesInView, evidenceInView } from "../lib/filters.ts";
   import { edgeRank } from "../lib/graph.ts";
-  import { lifeLabel, plural } from "../lib/format.ts";
-  import { typeStyle } from "../lib/entityStyle.ts";
-  import type { Edge } from "../lib/types.ts";
+  import { formatDay, lifeLabel, plural } from "../lib/format.ts";
+  import { typeStyle, typeVar } from "../lib/entityStyle.ts";
+  import type { CoEdge, Edge } from "../lib/types.ts";
+  import { contextOf, coOrder, DEFAULT_CONTEXTUAL } from "../lib/strength.ts";
+  import { land } from "../lib/flight.ts";
   import Quote from "./Quote.svelte";
   import TypeMark from "./TypeMark.svelte";
+  import MapMark from "./MapMark.svelte";
+  import EpisodeStrip from "./EpisodeStrip.svelte";
 
   let { id }: { id: string } = $props();
+  // A row that disappears under the pointer would leave its topic lit on the map.
+  $effect(() => () => (app.pointed = null));
   const FIRST_PASSAGES = 3, FIRST_CONNECTIONS = 8;
   const idx = $derived(app.idx!);
   const e = $derived(idx.entity.get(id)!);
@@ -28,10 +34,23 @@
   // One bar per episode of the archive in order of publication, so a gap shows as a gap. Episodes
   // without a date come last, in the order of the archive. They still have something to say.
   const strip = $derived([...app.ds!.episodes].sort((a, b) => (a.date ? (b.date ? a.date.localeCompare(b.date) : -1) : b.date ? 1 : 0)));
-  const most = $derived(Math.max(1, ...[...byEpisode.values()].map((ps) => ps.length)));
+  const perEpisode = $derived(new Map([...byEpisode].map(([ep, ps]) => [ep, ps.length])));
   // Clicking a bar shows only that episode's passages.
   let oneEpisode = $state<string | null>(null);
   const listed = $derived(strip.filter((ep) => byEpisode.has(ep.id) && (!oneEpisode || ep.id === oneEpisode)));
+  // A much discussed topic has passages in twenty episodes or more, some 850 elements. Written all
+  // at once they held up the frame of the click (133 ms measured) and so the camera moving to the
+  // topic. The first episodes come at once, the rest a few per frame, below the fold.
+  const FIRST_EPISODES = 4, EPISODES_PER_FRAME = 4;
+  let written = $state(FIRST_EPISODES);
+  $effect(() => {
+    void id;
+    written = FIRST_EPISODES;
+    let frame = 0;
+    const more = () => { written += EPISODES_PER_FRAME; if (written < listed.length) frame = requestAnimationFrame(more); };
+    frame = requestAnimationFrame(more);
+    return () => cancelAnimationFrame(frame);
+  });
 
   // Every connection inside the filters, whatever the graph happens to draw.
   const connections = $derived(app.allLinks.filter((ed) => ed.source === id || ed.target === id).sort((a, b) => edgeRank(b) - edgeRank(a)));
@@ -57,7 +76,18 @@
   /** How many topics a relation row lists before "more". */
   const FIRST_OF_ROW = 8;
   let openRows = $state<Set<string>>(new Set());
-  const allTogether = $derived(connections.filter((c) => c.kind === "co_discussed"));
+  // In the order the map draws them (strength.ts, `coOrder`), so the list and the map agree.
+  const allTogether = $derived(connections.filter((c): c is CoEdge => c.kind === "co_discussed").sort(coOrder));
+  // Topics named with this one only in weak pairs inside the filters, which normal exploration
+  // leaves out (strength.ts, `qualify`). A topic listed above for another reason is not counted.
+  const weakHere = $derived.by(() => {
+    if (!app.filters || app.filters.weak) return 0;
+    const policy = app.ds!.site.contextual ?? DEFAULT_CONTEXTUAL, episodeOf = (p: string) => idx.passage.get(p)?.episode_id;
+    const listed = new Set(connections.map((c) => (c.source === id ? c.target : c.source)));
+    return (idx.edgesOf.get(id) ?? []).filter((ed): ed is CoEdge => ed.kind === "co_discussed" && !!ed.gaps
+      && !listed.has(ed.source === id ? ed.target : ed.source)
+      && edgeVisible(ed, idx, app.vp, app.filters!) && contextOf(ed, episodeOf, app.vp, policy).evidenceClass === "weak").length;
+  });
   const partners = $derived(new Set(connections.map((c) => (c.source === id ? c.target : c.source))).size);
   let wholeList = $state(false);
   const together = $derived(wholeList ? allTogether : allTogether.slice(0, FIRST_CONNECTIONS));
@@ -83,12 +113,24 @@
     return ed.status === "nli_supported" ? `${label} ✓` : label;
   }
   const linkText = $derived(e.qid ? null : e.link_status === "ambiguous" ? "Wikidata: several candidates, not linked" : null);
+  /** "a giraffe", "an animal". */
+  const article = (noun: string) => (/^[aeiou]/i.test(noun) ? "an" : "a");
+  /** Why an identity is marked for review (identity_review.py), in plain words. */
+  const REVIEW: Record<string, string> = {
+    names_do_not_fit: "it holds names that may belong to different people",
+    lifetime_conflicts: "most stated lines of descent do not fit its lifetime, so its Wikidata match may be someone else",
+    shares_item: "another entry has the same Wikidata match",
+    merge_undone: "names joined in one episode were kept apart across episodes",
+    ambiguous_often: "the Wikidata match could not be decided",
+    example_name: "the name is used for an example",
+  };
 </script>
 
+{#key id}<div class="enter">
 <div class="title">
   {#if e.image && !imageFailed}
-    <a class="portrait" href={e.image.page} target="_blank" rel="noopener" title="{e.image.file}, Wikimedia Commons (author and licence on the file page)">
-      <img src={e.image.thumb} alt="Portrait of {e.label}, from Wikimedia Commons" loading="lazy"
+    <a class="portrait" style:--c={typeVar(e.type)} href={e.image.page} target="_blank" rel="noopener" title="{e.image.file}, Wikimedia Commons (author and licence on the file page)">
+      <img use:land src={e.image.thumb} alt="Portrait of {e.label}, from Wikimedia Commons" loading="lazy"
         onerror={(ev) => { const img = ev.currentTarget as HTMLImageElement; if (img.src !== e.image!.original) img.src = e.image!.original; else imageFailed = true; }} />
     </a>
   {/if}
@@ -103,7 +145,9 @@
 </div>
 {#if e.aliases.length}<p class="note also">Also heard as {e.aliases.slice(0, 6).join(", ")}{e.aliases.length > 6 ? ` and ${e.aliases.length - 6} more` : ""}</p>{/if}
 {#if e.generic}<p class="note also">A general term rather than a name, so it is not drawn in the graph.</p>{/if}
-{#if app.view !== "explore" && !e.generic}<button class="btn go" onclick={() => app.openEntity(id)}>Explore in the map</button>{/if}
+{#if e.role}<p class="note also">The podcast uses this name for an example, {article(e.role.noun)} {e.role.noun}, not for a {typeStyle(e.type).label.toLowerCase()} (read from {e.role.evidence.length} passage{e.role.evidence.length === 1 ? "" : "s"}, not reviewed). Its Wikidata match, life and named relations are not shown.</p>{/if}
+{#if e.review}<p class="note also">This identity is marked for review: {e.review.reasons.map((r) => REVIEW[r] ?? r.replaceAll("_", " ")).join("; ")}.{e.review.exclude_from_views ? " The analytical views leave it out." : ""}</p>{/if}
+{#if app.view !== "explore" && !e.generic}<button class="btn go" onclick={() => app.openEntity(id)}><MapMark size={22} />Explore in the map</button>{/if}
 
 <div class="tabs" role="tablist">
   <button role="tab" aria-selected={tab === "passages"} onclick={() => (tab = "passages")}>What was said <small>{passages.length}</small></button>
@@ -112,19 +156,14 @@
 
 {#if tab === "passages"}
   {#if byEpisode.size > 1}
-    <div class="strip" role="group" aria-label="Passages per episode, in order of publication. Click an episode to show only its passages.">
-      {#each strip as ep (ep.id)}
-        {@const n = byEpisode.get(ep.id)?.length ?? 0}
-        <button disabled={!n} aria-pressed={oneEpisode === ep.id} title="{ep.code}: {plural(n, 'passage')}" aria-label="{ep.code}: {plural(n, 'passage')}" onclick={() => (oneEpisode = oneEpisode === ep.id ? null : ep.id)}>
-          <i style:height="{n ? 12 + (n / most) * 88 : 4}%" class:none={!n}></i>
-        </button>
-      {/each}
-    </div>
+    <!-- Keyed by the topic, so a new topic opens on the whole archive. -->
+    {#key id}<EpisodeStrip episodes={strip} counts={perEpisode} selected={oneEpisode} onselect={(ep) => (oneEpisode = ep)} />{/key}
     <p class="note range">{plural(passages.length, "passage")} in {plural(byEpisode.size, "episode")}{#if oneEpisode} · <button class="linkish" onclick={() => (oneEpisode = null)}>show all episodes</button>{/if}</p>
   {/if}
-  {#each listed as episode (episode.id)}
+  {#each listed.slice(0, written) as episode (episode.id)}
     {@const ps = byEpisode.get(episode.id)!}
-    <div class="ephead"><button class="linkish strong" title="Read the transcript" onclick={() => app.readEpisode(episode.id)}>{episode.code} · {episode.title}</button><span>{episode.date ?? ""}</span></div>
+    <!-- The episode, as the source line of the passages under it (the same as in the search results). -->
+    <button class="source ephead" title="Read the transcript" onclick={() => app.readEpisode(episode.id)}><span class="code">{episode.code}</span><span class="title">{episode.title}</span>{#if episode.date}<span class="code">{formatDay(episode.date)}</span>{/if}</button>
     {#each expanded.has(episode.id) ? ps : ps.slice(0, FIRST_PASSAGES) as p (p)}<Quote passageId={p} ranges={rangesIn(p)} showSource={false} />{/each}
     {#if ps.length > FIRST_PASSAGES && !expanded.has(episode.id)}
       <button class="linkish more" onclick={() => (expanded = new Set([...expanded, episode.id]))}>Show {ps.length - FIRST_PASSAGES} more from this episode</button>
@@ -134,7 +173,7 @@
   {/each}
   {#if related.length && !oneEpisode}
     <h3 class="section-title">Related, without the name</h3>
-    {#each related as r (r.target)}<Quote passageId={r.target} ranges={[]} />{/each}
+    {#each related as r (r.target)}{#if !r.shared_entity_ids.length}<p class="note also">Close in wording only: it names none of the same topics.</p>{/if}<Quote passageId={r.target} ranges={[]} />{/each}
   {/if}
 {:else}
   <div class="conn">
@@ -146,7 +185,8 @@
           <span class="rel">{wording}</span>
           <span class="objs">
             {#each all ? list : list.slice(0, FIRST_OF_ROW) as ed (ed.id)}
-              <button class="obj" title="The passages for {e.label} {wording.replace(' ✓', '')} {otherEnd(ed).label}" onclick={() => app.follow(() => app.selectEdge(ed))}><TypeMark type={otherEnd(ed).type} />{otherEnd(ed).label}</button>
+              <button class="obj" title="The passages for {e.label} {wording.replace(' ✓', '')} {otherEnd(ed).label}" onclick={() => { app.pointed = null; app.follow(() => app.selectEdge(ed)); }}
+                onpointerenter={() => (app.pointed = otherEnd(ed).id)} onpointerleave={() => (app.pointed = null)}><TypeMark type={otherEnd(ed).type} />{otherEnd(ed).label}</button>
             {/each}
             {#if list.length > FIRST_OF_ROW}
               <button class="morerow" onclick={() => { const s = new Set(openRows); if (all) s.delete(wording); else s.add(wording); openRows = s; }}>{all ? "fewer" : `+${list.length - FIRST_OF_ROW} more`}</button>
@@ -158,20 +198,32 @@
     {#if together.length}
       <h3 class="section-title">Discussed together</h3>
       {#each together as ed (ed.id)}
-        <button class="co" onclick={() => app.follow(() => app.selectEdge(ed))}><span class="obj"><TypeMark type={otherEnd(ed).type} />{otherEnd(ed).label}</span><span class="n">{plural(evidenceInView(ed, app.vp).length, "passage")}</span></button>
+        <button class="co" onclick={() => { app.pointed = null; app.follow(() => app.selectEdge(ed)); }} onpointerenter={() => (app.pointed = otherEnd(ed).id)} onpointerleave={() => (app.pointed = null)}><span class="obj"><TypeMark type={otherEnd(ed).type} />{otherEnd(ed).label}</span><span class="n">{plural(evidenceInView(ed, app.vp).length, "passage")}</span></button>
       {/each}
       {#if allTogether.length > FIRST_CONNECTIONS}
         <button class="linkish more" onclick={() => (wholeList = !wholeList)}>{wholeList ? `Show the strongest ${FIRST_CONNECTIONS}` : `Show all ${allTogether.length}`}</button>
       {/if}
     {/if}
+    {#if weakHere}
+      <p class="note also">{plural(weakHere, "more topic")} {weakHere === 1 ? "is" : "are"} named with it only once, several sentences apart. Include weak associations in the filters to list {weakHere === 1 ? "it" : "them"}.</p>
+    {/if}
     {#if !partners}<p class="empty">No connections inside the current filters.</p>{/if}
   </div>
 {/if}
 
+</div>{/key}
+
 <style>
   .title { display: flex; align-items: center; gap: 12px; padding-right: 22px; }
   .who { min-width: 0; }
-  .portrait { flex: none; width: 60px; height: 60px; border-radius: 50%; overflow: hidden; border: 2px solid var(--surface-2); background: var(--surface-2); }
+  .portrait { flex: none; width: 64px; height: 64px; border-radius: 50%; overflow: hidden; background: var(--surface-2);
+    box-shadow: 0 0 0 3px var(--surface), 0 0 0 5px var(--c, var(--line)), 0 0 26px color-mix(in srgb, var(--c, transparent) 45%, transparent); }
+  /* A new topic enters: its parts rise one after another. */
+  .enter > :global(*) { animation: rise 0.55s var(--ease) both; }
+  .enter > :global(:nth-child(2)) { animation-delay: 60ms; }
+  .enter > :global(:nth-child(3)) { animation-delay: 120ms; }
+  .enter > :global(:nth-child(4)) { animation-delay: 180ms; }
+  .enter > :global(:nth-child(n+5)) { animation-delay: 240ms; }
   .portrait img { width: 100%; height: 100%; object-fit: cover; object-position: top; display: block; }
   h2 { font-size: 23px; font-weight: 600; margin: 2px 0 0; line-height: 1.2; letter-spacing: -0.01em; text-wrap: balance; }
   .meta { display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: 12.5px; color: var(--ink-2); margin: 3px 0 0; }
@@ -183,19 +235,10 @@
   .tabs button:hover { color: var(--ink); }
   .tabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); }
   .tabs small { font-size: 12px; color: var(--ink-3); font-weight: 400; margin-left: 2px; }
-  .strip { display: flex; align-items: flex-end; gap: 1px; height: 36px; }
-  .strip button { flex: 1; min-width: 0; height: 100%; display: flex; align-items: flex-end; border: 0; padding: 0; background: none; cursor: pointer; }
-  .strip button:disabled { cursor: default; }
-  .strip i { display: block; width: 100%; border-radius: 1px 1px 0 0; background: var(--hue-1); }
-  .strip i.none { background: var(--line); }
-  .strip button:hover i:not(.none) { background: var(--ink); }
-  .strip button[aria-pressed="true"] i { background: var(--ink); }
   .range { margin: 4px 0 2px; }
   .range .linkish { font-size: inherit; }
-  .ephead { font-size: 12.5px; margin-top: 14px; display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-  .ephead .strong { font-weight: 600; color: var(--ink); text-align: left; text-decoration: none; }
-  .ephead .strong:hover { text-decoration: underline; }
-  .ephead span { color: var(--ink-3); font-family: var(--font-data); font-size: 11.5px; white-space: nowrap; }
+  .ephead { margin-top: 18px; max-width: 100%; }
+  .ephead .title { color: var(--ink); font-weight: 500; }
   .more { display: block; padding: 4px 0; }
   .conn { display: flex; flex-direction: column; gap: 1px; }
   .conn .section-title { margin: 10px 0 4px; }

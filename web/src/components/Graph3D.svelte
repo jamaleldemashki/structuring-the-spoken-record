@@ -307,8 +307,10 @@
   .three :global(.scene-tooltip) { font-family: var(--font-ui); font-size: 12px; background: var(--surface); color: var(--ink);
     border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
   .three :global(.scene-tooltip span) { color: var(--ink-3); }
-  .controls { position: absolute; z-index: 5; right: 10px; bottom: 10px; justify-content: flex-end; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
-    padding: 8px 10px; max-width: calc(100% - 80px); }
+  /* Left of the view column (2D, 3D, full window), which stands at the bottom right. */
+  .controls { position: absolute; z-index: 5; right: 62px; bottom: 10px; justify-content: flex-end; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
+    padding: 8px 10px; max-width: calc(100% - 84px); }
+  :global(.immersive) .controls { right: calc(64px + var(--panel-room, 0px)); bottom: 12px; max-width: calc(100% - 88px - var(--panel-room, 0px) - var(--filter-room, 0px)); }
   .period { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-2); }
   .controls .note { font-size: 11.5px; }
 </style>

@@ -4,7 +4,9 @@
   // screen the lines stay, and only the ends and the middle have a number.
   import { SHARE_STEP as STEP } from "../lib/strength.ts";
 
-  let { value, label, oninput }: { value: number; label: string; oninput: (percent: number) => void } = $props();
+  // The scale is a detail level, 0 to 10, not a percentage: how many links a step adds depends on how
+  // many the item has (strength.ts). `valuetext` says what the current step draws, for screen readers.
+  let { value, label, valuetext, oninput }: { value: number; label: string; valuetext?: string; oninput: (percent: number) => void } = $props();
 
   const marks = Array.from({ length: 100 / STEP + 1 }, (_, i) => i * STEP);
   // The handle stands on the nearest step. The number shown bold is that one.
@@ -12,10 +14,10 @@
 </script>
 
 <div class="scale" style:--at="{atStep}">
-  <input type="range" min="0" max="100" step={STEP} value={atStep} aria-label={label} aria-valuetext="{atStep}%" oninput={(e) => oninput(Number(e.currentTarget.value))} />
+  <input type="range" min="0" max="100" step={STEP} value={atStep} aria-label={label} aria-valuetext={valuetext ?? `detail ${atStep / STEP} of ${100 / STEP}`} oninput={(e) => oninput(Number(e.currentTarget.value))} />
   <div class="marks" aria-hidden="true">
     {#each marks as m (m)}
-      <span class="mark" class:on={m === atStep} class:main={m % 50 === 0} style:--m="{m}"><i></i><b>{m}</b></span>
+      <span class="mark" class:on={m === atStep} class:main={m % 50 === 0} style:--m="{m}"><i></i><b>{m / STEP}</b></span>
     {/each}
   </div>
 </div>

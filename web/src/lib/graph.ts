@@ -43,11 +43,11 @@ export interface PathResult {
   edges: Edge[];
 }
 
-/** Named relations come before co-discussion, and among those specific (high PMI) pairs win. */
+/** Named relations come before co-discussion, and among those the more strongly associated pairs win. */
 export function edgeRank(ed: Edge): number {
   if (ed.kind === "relation") return ed.status === "nli_supported" ? 1000 : 900;
-  // Weight from the passages in view (strength.ts); the plain count when it isn't set.
-  return ed.weight ?? ed.count;
+  // Association from the passages in view (strength.ts); the plain count when it isn't set.
+  return ed.score ?? ed.count;
 }
 
 export function edgeLabel(ed: Edge): string {

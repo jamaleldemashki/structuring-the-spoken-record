@@ -3,7 +3,7 @@
 import type { CoEdge, Dataset, Edge, Entity, Episode, Index } from "./types.ts";
 import { allTypes } from "./entityStyle.ts";
 import { lifeRange } from "./format.ts";
-import { drawnLinks, weighted } from "./strength.ts";
+import { DEFAULT_CONTEXTUAL, drawnLinks, eligible, weighted } from "./strength.ts";
 
 export interface Filters {
   /** Inclusive publication window in months, as "YYYY-MM". */
@@ -18,7 +18,9 @@ export interface Filters {
   types: Set<string>;
   showRelations: boolean;
   showCoDiscussed: boolean;
-  /** Share of each item's links that is drawn, 0 to 1 (strength.ts). */
+  /** Also draw the weak "discussed together" pairs: one passage in view, several sentences apart (strength.ts). */
+  weak: boolean;
+  /** Detail level of the whole map, 0 to 1 in steps of 0.1 (strength.ts). */
   share: number;
   /** Draw the episodes and the publication axis. */
   episodes: boolean;
@@ -52,8 +54,10 @@ export function defaultFilters(ds: Dataset): Filters {
     types: new Set(allTypes().filter((t) => t.visibleByDefault).map((t) => t.type)),
     showRelations: true,
     showCoDiscussed: true,
-    share: ds.site.co_discussed_share ?? 0.1,
-    episodes: true,
+    weak: ds.site.contextual?.include_weak ?? DEFAULT_CONTEXTUAL.include_weak,
+    share: ds.site.co_discussed_level ?? 0,
+    // The map opens calm, without the line of episodes. The legend switches them on.
+    episodes: false,
     only: null,
   };
 }
@@ -113,15 +117,32 @@ export function livedSelection(ds: Dataset, idx: Index, vp: Set<string>, f: Filt
   return ds.entities.filter((e) => e.type === idx.site.lifespan_type && entityVisible(e, idx, vp, f)).map((e) => e.id);
 }
 
+/** How often each item is named in the passages in view: its mention count when every passage is. */
+export function mentionsInView(idx: Index, vp: Set<string>): (id: string) => number {
+  const all = vp.size === idx.passage.size, seen = new Map<string, number>();
+  return (id) => {
+    const e = idx.entity.get(id);
+    if (!e) return 0;
+    if (all) return e.mention_count;
+    if (!seen.has(id)) seen.set(id, e.occurrences.filter((o) => vp.has(o.passage_id)).length);
+    return seen.get(id)!;
+  };
+}
+
 /**
- * Every link inside the filters, before the percentage chooses among them. A lifespan window
+ * Every link inside the filters, before the detail level chooses among them. Each counts its
+ * evidence in the passages in view; a "discussed together" pair whose evidence there is weak
+ * (strength.ts, `qualify`) is left out unless the filters include weak pairs. A lifespan window
  * selects dated entities (people), so other items (concepts, works, places) stay only when they
  * connect directly to one of the selected people.
  */
 export function linksInView(ds: Dataset, idx: Index, vp: Set<string>, f: Filters): Edge[] {
   const shown = ds.edges.filter((ed) => edgeVisible(ed, idx, vp, f));
-  const edges: Edge[] = [...shown.filter((ed) => ed.kind === "relation"),
-    ...weighted(shown.filter((ed): ed is CoEdge => ed.kind === "co_discussed"), vp, idx.passageWeight)];
+  const policy = ds.site.contextual ?? DEFAULT_CONTEXTUAL;
+  const episodeOf = (p: string) => idx.passage.get(p)?.episode_id;
+  const edges: Edge[] = [...shown.filter((ed) => ed.kind === "relation").map((ed) => ({ ...ed, count: evidenceInView(ed, vp).length })),
+    ...weighted(shown.filter((ed): ed is CoEdge => ed.kind === "co_discussed"), vp, idx.passageWeight, idx.entityPassages, episodeOf, policy)
+      .filter((ed) => eligible(ed, f.weak))];
   if (!livedActive(f) || !idx.site.lifespan_type) return edges;
   const isPerson = (id: string) => idx.entity.get(id)!.type === idx.site.lifespan_type;
   const anchored = new Set<string>();
@@ -132,7 +153,7 @@ export function linksInView(ds: Dataset, idx: Index, vp: Set<string>, f: Filters
   return edges.filter((ed) => [ed.source, ed.target].every((id) => isPerson(id) || anchored.has(id)));
 }
 
-/** The links drawn for the current percentage. */
+/** The links drawn at the current detail level. */
 export const visibleEdges = (ds: Dataset, idx: Index, vp: Set<string>, f: Filters): Edge[] =>
   drawnLinks(linksInView(ds, idx, vp, f), f.share);
 
@@ -143,7 +164,9 @@ export function activeFilterCount(ds: Dataset, f: Filters): number {
   if (f.pub[0] !== d.pub[0] || f.pub[1] !== d.pub[1]) n++;
   if (f.lived[0] !== null || f.lived[1] !== null) n++;
   if (f.series.size !== d.series.size) n++;
-  if (!f.episodes || f.only) n++;
+  // Showing or hiding the episodes is a way of looking, switched in the legend, not a filter.
+  if (f.only) n++;
+  if (f.weak !== d.weak) n++;
   if (f.types.size !== d.types.size || [...f.types].some((t) => !d.types.has(t))) n++;
   return n;
 }

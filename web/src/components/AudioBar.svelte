@@ -2,6 +2,7 @@
   import { app } from "../lib/state.svelte.ts";
   import { player } from "../lib/player.svelte.ts";
   import { formatTime } from "../lib/format.ts";
+  import { rise } from "../lib/motion.ts";
 
   const passage = $derived(player.passageId ? app.idx!.passage.get(player.passageId) ?? null : null);
   const episode = $derived(passage ? app.idx!.episode.get(passage.episode_id)! : null);
@@ -18,7 +19,7 @@
 
 <!-- The bar is there while there is something to listen to, and goes away with its own button. -->
 {#if app.ui.audioOpen}
-  <div class="bar" role="region" aria-label="Listening bar">
+  <div class="bar" role="region" aria-label="Listening bar" transition:rise={{ y: 18, duration: 400 }}>
     <div class="inner">
       <button class="pp" onclick={() => player.toggle()} disabled={!episode?.audio_url} aria-label={player.paused ? "Play" : "Pause"}>
         {#if player.paused}<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 1 11 6 2 11z" fill="currentColor" /></svg>
@@ -29,7 +30,7 @@
       <button class="btn quiet rate" onclick={changeRate} aria-label="Speed {player.rate} times" title="Playing speed">{player.rate}x</button>
       <span class="title">
         {#if episode}
-          <button class="linkish" title="Open the transcript at this place" onclick={() => app.readPassage(player.passageId!)}>{episode.code} · {episode.title}</button>
+          <button class="source" title="Open the transcript at this place" onclick={() => app.readPassage(player.passageId!)}><span class="code">{episode.code}</span><span class="title">{episode.title}</span></button>
         {/if}
       </span>
       <span class="time">{formatTime(player.now)} / {formatTime(player.duration || null)}</span>
@@ -45,18 +46,23 @@
 {/if}
 
 <style>
-  .bar { position: fixed; left: 0; right: 0; bottom: var(--tabs-h, 0px); z-index: 28; min-height: var(--audio-h); background: var(--surface); border-top: 1px solid var(--line);
-    padding: 8px 16px calc(8px + env(safe-area-inset-bottom, 0px)); display: flex; align-items: center; }
+  /* The listening bar floats as a glass pill at the foot of every page, as the map's controls do. */
+  .bar { position: fixed; left: 12px; right: 12px; bottom: calc(var(--tabs-h, 0px) + 10px); z-index: 28; min-height: var(--audio-h); max-width: 1180px; margin-inline: auto;
+    background: var(--glass); backdrop-filter: blur(16px) saturate(1.2); -webkit-backdrop-filter: blur(16px) saturate(1.2);
+    border: 1px solid var(--line); border-radius: var(--radius-l); box-shadow: var(--shadow);
+    padding: 8px 14px 8px 10px; display: flex; align-items: center; }
   .inner { flex: 1; max-width: 1680px; margin-inline: auto; display: flex; align-items: center; gap: 6px 10px; min-width: 0; }
-  .pp { width: 38px; height: 38px; border-radius: 50%; border: 0; background: var(--accent); color: var(--accent-ink); display: grid; place-items: center; cursor: pointer; flex: none; }
+  .pp { width: 38px; height: 38px; border-radius: 50%; border: 0; background: var(--accent); color: var(--accent-ink); display: grid; place-items: center; cursor: pointer; flex: none;
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 16%, transparent); transition: transform var(--quick) var(--spring); }
+  .pp:hover { transform: scale(1.06); }
+  .pp:active { transform: scale(0.95); }
   .pp:disabled { opacity: 0.4; cursor: default; }
   .rate { min-width: 46px; font-variant-numeric: tabular-nums; }
+  .title .source { max-width: 100%; }
   .title { min-width: 0; flex: 1 1 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .title .linkish { font-size: 13px; font-weight: 600; color: var(--ink); text-decoration: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .title .linkish:hover { text-decoration: underline; }
   .time { font-family: var(--font-data); font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .track { flex: 1.4 1 120px; height: 6px; background: var(--surface-2); border-radius: 3px; position: relative; border: 0; padding: 0; cursor: pointer; }
+  .track { flex: 1.4 1 120px; height: 6px; background: color-mix(in srgb, var(--ink) 10%, transparent); border-radius: 3px; position: relative; border: 0; padding: 0; cursor: pointer; }
   .track i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent); border-radius: 3px; }
   .page { white-space: nowrap; }
-  @media (max-width: 760px) { .title, .page, .time { display: none; } .bar { padding-inline: 8px; } }
+  @media (max-width: 760px) { .title, .page, .time { display: none; } .bar { left: 8px; right: 8px; bottom: calc(var(--tabs-h, 0px) + 8px); padding-inline: 8px; } }
 </style>

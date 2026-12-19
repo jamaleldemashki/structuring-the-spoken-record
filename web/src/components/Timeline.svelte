@@ -9,7 +9,11 @@
   import { typeStyle, typeVar } from "../lib/entityStyle.ts";
   import BackToResults from "./BackToResults.svelte";
 
-  const FIRST_ROWS = 40;
+  // As many of the most discussed as the window has room for, at a readable row height: a taller
+  // window shows more people instead of taller bars.
+  const ROW_H = 24;
+  let winH = $state(900);
+  const FIRST_ROWS = $derived(Math.max(16, Math.min(90, Math.floor((winH - 220) / ROW_H))));
   const ds = $derived(app.ds!);
   const idx = $derived(app.idx!);
   const f = $derived(app.filters!);
@@ -57,14 +61,17 @@
   }
 </script>
 
+<svelte:window bind:innerHeight={winH} />
 <section class="timeline">
   <div class="head">
     <BackToResults />
     <h1 class="serif">Who lived when</h1>
-    <span class="note">{people.length === everyone.length ? plural(everyone.length, dated?.label.toLowerCase() ?? "person", dated?.plural) : `The ${people.length} most discussed of ${everyone.length} ${dated?.plural ?? ""}`}, in order of birth. Drag across the years to look closer.</span>
+    <span class="note">{people.length === everyone.length ? plural(everyone.length, dated?.label.toLowerCase() ?? "person", dated?.plural) : `The ${people.length} most discussed of ${everyone.length} ${dated?.plural ?? ""}`}, in order of birth</span>
+    <!-- What the two strengths of a bar mean, and how to look closer. -->
+    <span class="key"><i style:background={dated ? typeVar(dated.type) : undefined}></i>known dates <i class="approx" style:background={dated ? typeVar(dated.type) : undefined}></i>approximate <span class="hint">· drag across the years to zoom</span></span>
     <span class="acts">
-      {#if everyone.length > FIRST_ROWS}<button class="btn ghost" aria-pressed={showAll} onclick={() => (showAll = !showAll)}>{showAll ? `Most discussed ${FIRST_ROWS}` : `All ${everyone.length}`}</button>{/if}
-      {#if livedActive(f)}<button class="btn ghost" onclick={() => app.setFilters({ lived: [null, null] })}>See all years</button>{/if}
+      {#if everyone.length > FIRST_ROWS}<button class="btn quiet" aria-pressed={showAll} onclick={() => (showAll = !showAll)}>{showAll ? `Most discussed ${FIRST_ROWS}` : `All ${everyone.length}`}</button>{/if}
+      {#if livedActive(f)}<button class="btn quiet" onclick={() => app.setFilters({ lived: [null, null] })}>See all years</button>{/if}
     </span>
   </div>
 
@@ -104,7 +111,7 @@
   {#if undated.length}
     <details class="undated">
       <summary>{plural(undated.length, dated?.label.toLowerCase() ?? "person", dated?.plural)} without known dates</summary>
-      <div class="chips">{#each undated as e (e.id)}<button class="echip" onclick={() => app.selectEntity(e.id)}>{e.label}</button>{/each}</div>
+      <div class="topics">{#each undated as e (e.id)}<button class="topic" onclick={() => app.selectEntity(e.id)}>{e.label}</button>{/each}</div>
     </details>
   {/if}
 </section>
@@ -112,7 +119,11 @@
 <style>
   .timeline { --name: 170px; --count: 62px; padding-bottom: 24px; display: flex; flex-direction: column; gap: 8px; }
   .head { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; padding-block: 4px; }
-  h1 { font-size: 22px; margin: 0; font-weight: 600; }
+  h1 { font-size: 26px; margin: 0; font-weight: 600; letter-spacing: -0.01em; }
+  .key { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink-3); }
+  .key i { width: 16px; height: 6px; border-radius: 3px; display: inline-block; margin-left: 6px; }
+  .key i:first-child { margin-left: 0; }
+  .key .hint { margin-left: 4px; }
   .acts { margin-left: auto; display: flex; gap: 6px; }
   .chart { overflow: clip; }
   /* The years stay on top while the rows scroll under them. */

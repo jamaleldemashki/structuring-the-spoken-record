@@ -86,3 +86,32 @@ export function highlight(text: string, ranges: { start: number; end: number }[]
 export function plural(n: number, word: string, many = `${word}s`): string {
   return `${n} ${n === 1 ? word : many}`;
 }
+
+/** A day as it is read: "22 Nov 2015". Partial dates keep what they have. */
+export function formatDay(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const [y, m, d] = iso.split("-").map(Number);
+  if (!m) return String(y);
+  const month = new Date(Date.UTC(y, m - 1, 1)).toLocaleString("en", { month: "short", timeZone: "UTC" });
+  return d ? `${d} ${month} ${y}` : `${month} ${y}`;
+}
+
+/**
+ * The narrowest width, between min and max, at which a text breaks into at most two lines, breaking
+ * only between words (as the browser does). At max it may still need more; the caller clamps it.
+ */
+export function twoLineWidth(text: string, measure: (t: string) => number, min: number, max: number): number {
+  const words = text.split(/\s+/).filter(Boolean);
+  const lines = (width: number) => {
+    let n = 1, line = "";
+    for (const w of words) {
+      const next = line ? `${line} ${w}` : w;
+      if (line && measure(next) > width) { n++; line = w; } else line = next;
+    }
+    return n;
+  };
+  if (lines(min) <= 2) return min;
+  let lo = min, hi = max;
+  while (hi - lo > 1) { const mid = Math.floor((lo + hi) / 2); if (lines(mid) <= 2) hi = mid; else lo = mid; }
+  return hi;
+}

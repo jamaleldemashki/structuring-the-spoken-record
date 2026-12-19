@@ -1,5 +1,7 @@
 <script lang="ts">
+  import ViewControls from "./ViewControls.svelte";
   import cytoscape from "cytoscape";
+  import { DURATION, reducedMotion } from "../lib/motion.ts";
   import { onDestroy, untrack } from "svelte";
   import { app, DETAIL_SIZE } from "../lib/state.svelte.ts";
   import { buildGraph, type GraphSpec } from "../lib/graph.ts";
@@ -10,14 +12,21 @@
   import { livedActive } from "../lib/filters.ts";
   import { episodeMarks, itemPositions, selectionLength, selectionPositions } from "../lib/episodes.ts";
   import { zoomGlide } from "../lib/zoom.ts";
+  import { startLight, type MapLight } from "../lib/mapLight.ts";
   import BackToResults from "./BackToResults.svelte";
   import ConnectBox from "./ConnectBox.svelte";
   import LegendRow from "./LegendRow.svelte";
+  import ActiveFilters from "./ActiveFilters.svelte";
   import SelectionBar from "./SelectionBar.svelte";
   import PublicationAxis from "./PublicationAxis.svelte";
   import Search from "./Search.svelte";
+  import { mapPlaces } from "../lib/sky.svelte.ts";
 
   let container: HTMLDivElement;
+  // Glow under the topics and flowing light over the relations (mapLight.ts).
+  let glowLayer: HTMLCanvasElement;
+  let lightLayer: HTMLCanvasElement;
+  let lights = $state.raw<MapLight | null>(null);
   let cy: cytoscape.Core | null = null;
   let nodesKey = "";
   let edgesKey = "";
@@ -28,13 +37,26 @@
   let order: string[] = [];
   let latest: Float32Array | null = null;
   let frame = 0;
+  /** In an exploration: the share of the map's room for hubs. */
+  const EXPLORATION_HUB = 0.5;
+  /** Every change of what the map shows (a filter, a type, a level, a slider, an exploration growing,
+   *  other links) spreads the picture again at full strength (alpha 1), so busy items never stay
+   *  crowded next to each other. It starts from where the items are, so the change is seen as one
+   *  movement, and the view fits the picture when it has come to rest. (Before 2026-12-05 placed items
+   *  only moved on gently, 0.3 to 0.5, and a filter left the rest scattered at their old places.) */
+  const RESPREAD_HEAT = 1;
+  let fitOnRest = false, fitWhenShown = false;
+  /** The items of the last layout in each mode, to tell a change that left items out. */
+  const laidOut: Record<"full" | "focused", Set<string>> = { full: new Set(), focused: new Set() };
   let fitWhenSettled = false;
   let arranging = $state(false);
+  /** The drawing shows where the last layout came to rest (what the sky may glide to). */
+  let placesFinal = true, restPending = false;
   let drawn = new Map<string, cytoscape.NodeSingular>();
   // Episodes stand on a line through the middle, taking turns a little above and below it so
   // their labels stay clear of each other. Pixels on screen. How many there are decides the numbers.
   let marks = episodeMarks(0, 1);
-  const UNNAMED_OPACITY = 0.55;
+  const UNNAMED_OPACITY = 0.7;
   /** A portrait is only drawn on a node at least this wide on screen. Smaller, it would be a blur. */
   const PORTRAIT_SIZE = 24;
   /** Free room between the line of episodes and the items. */
@@ -66,6 +88,36 @@
   // The zoom each mode's picture was first laid out for.
   const placedAt: { full: number | null; focused: number | null } = { full: null, focused: null };
   let stage: HTMLDivElement;
+  // The legend shares the scope's row when it can: it is tried in shorter steps until it stands on the
+  // scope's line, and wraps with its full words only when even the shortest does not fit.
+  let chrome = $state<HTMLDivElement>();
+  function fitLegend() {
+    const scope = chrome?.querySelector<HTMLElement>(".scope"), legend = chrome?.querySelector<HTMLElement>(".legend");
+    if (!chrome || !scope || !legend) return;
+    delete chrome.dataset.tight;
+    if (getComputedStyle(chrome).display === "contents") { legend.dataset.compact = "0"; return; }
+    // The last step also narrows the field for adding a topic and shortens Find a connection to Connect.
+    for (let level = 0; level <= 4; level++) {
+      legend.dataset.compact = String(Math.min(level, 3));
+      if (level === 4) chrome.dataset.tight = "";
+      if (Math.abs(legend.offsetTop - scope.offsetTop) < 4) return;
+    }
+    delete chrome.dataset.tight;
+    legend.dataset.compact = "0";
+  }
+  // Fitting measures the layout, so it waits for the frame: many changes at once (a selection
+  // rewrites the toolbar) are measured once, after the writes, instead of forcing a layout each.
+  let legendFrame = 0;
+  const fitLegendSoon = () => { legendFrame ||= requestAnimationFrame(() => { legendFrame = 0; fitLegend(); }); };
+  $effect(() => {
+    if (!chrome) return;
+    const watch = new ResizeObserver(fitLegendSoon);
+    watch.observe(chrome);
+    const changes = new MutationObserver(fitLegendSoon);
+    changes.observe(chrome, { childList: true, subtree: true, characterData: true });
+    fitLegend();
+    return () => { watch.disconnect(); changes.disconnect(); cancelAnimationFrame(legendFrame); legendFrame = 0; };
+  });
   let glide: ReturnType<typeof zoomGlide> | null = null;
   // The exploration whose positions are stored, so a new one starts from a clean layout.
   let laidOutRoot: string | null = null;
@@ -118,26 +170,85 @@
   const exploring = $derived(app.mode === "focused" && !app.path && app.steps.length > 0);
   const root = $derived(app.steps[0]?.id ?? null);
 
-  const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-  // The zoom the sizes are worked out for. It follows the real zoom in small steps.
-  const ZOOM_STEP = Math.log(1.15);
+  // The zoom the sizes are worked out for. It follows the real zoom in small steps. On a map of a
+  // few hundred items restyling costs about as much as drawing one frame, so the sizes follow the
+  // zoom while it moves, in fine steps, and nodes and names keep their size on screen the whole
+  // way, as in the first prototype. A larger map is restyled once the zoom has come to rest:
+  // meanwhile everything scales with the view, which is the cheapest thing to draw.
+  // Links are many more and thin, so while moving they are restyled only in coarse steps.
+  const FINE_STEP = Math.log(1.1), COARSE_STEP = Math.log(1.15), RESTYLE_WHILE_MOVING = 400;
+  const followsZoom = () => !!cy && cy.nodes().length <= RESTYLE_WHILE_MOVING;
   let styleZoom = 1;
+  // The zoom the links were last restyled for; while the zoom moves they lag behind the nodes.
+  let linkZoom = 1;
   const z = () => styleZoom;
   const sizeOnScreen = (n: cytoscape.NodeSingular) => n.data("episode")
     ? marks.size * app.graph.nodeSize : screenDiameter(n.data("passages"), app.graph.nodeSize, n.data("lead"), z());
   const labelFont = (n: cytoscape.NodeSingular) => (n.data("episode") ? 10.5 : 10.5 + Math.min(2.5, Math.sqrt(n.data("passages")) / 3));
 
+  // A new size makes cytoscape draw a node and its name again instead of reusing the picture it
+  // keeps of them, which costs far more than restyling (measured: a zoom step that resized all 210
+  // nodes of a map at once took 70 to 120 ms, against 20 ms without). So a new size is handed out a
+  // few elements per frame, those in view first, and the zoom never waits for it.
   function applyZoomToSizes() {
     if (!cy) return;
-    const next = Math.exp(Math.round(Math.log(cy.zoom()) / ZOOM_STEP) * ZOOM_STEP);
-    if (next === styleZoom) return;
-    styleZoom = next;
-    cy.style().update();
-    writeLabels();
+    const next = Math.exp(Math.round(Math.log(cy.zoom()) / FINE_STEP) * FINE_STEP);
+    if (moving) {
+      if (next === styleZoom) return;
+      styleZoom = next;
+      // Only the nodes, unless the links have fallen a coarse step behind. Names are chosen again
+      // when the view rests (labelsSoon); while moving they keep their size.
+      const links = Math.abs(Math.log(next / linkZoom)) >= COARSE_STEP;
+      if (links) linkZoom = next;
+      restyle(links);
+      return;
+    }
+    // At rest the same steps, so a zoom that has settled needs no second pass over everything.
+    if (next === styleZoom && next === linkZoom) { if (!restyling) writeLabels(); return; }
+    const links = next !== linkZoom;
+    styleZoom = linkZoom = next;
+    restyle(links, writeLabels);
   }
-  // Restyling thousands of elements takes a moment, so it waits until the zoom has come to rest.
-  // Meanwhile everything scales with the view, which is the cheapest thing to draw.
+
+  /** Elements restyled per frame. Edges are drawn without a cached picture and cost less. */
+  const RESTYLE_PER_FRAME = 24, EDGES_PER_NODE = 6;
+  type Restyled = cytoscape.NodeSingular | cytoscape.EdgeSingular;
+  let restyleQueue: Restyled[] = [];
+  let restyleFrame = 0, restyling = false, restyled: (() => void) | null = null;
+  /** Restyles the nodes (and the links), those in view first, a few per frame, then calls `done`. */
+  function restyle(links: boolean, done?: () => void) {
+    if (!cy) return;
+    const box = cy.extent();
+    const seen = (n: cytoscape.NodeSingular) => { const p = n.position(); return p.x >= box.x1 && p.x <= box.x2 && p.y >= box.y1 && p.y <= box.y2; };
+    const nodes = cy.nodes().toArray() as cytoscape.NodeSingular[];
+    // A restyle under way that already includes the links keeps them.
+    const withLinks = links || (restyling && restyleQueue.some((e) => e.isEdge()));
+    restyleQueue = [...nodes.filter(seen), ...nodes.filter((n) => !seen(n)), ...(withLinks ? cy.edges().toArray() : [])];
+    restyling = true;
+    if (done) restyled = done;
+    restyleFrame ||= requestAnimationFrame(restyleStep);
+  }
+  function restyleStep() {
+    restyleFrame = 0;
+    if (!cy) return;
+    const batch: Restyled[] = [];
+    let cost = 0;
+    while (restyleQueue.length && cost < RESTYLE_PER_FRAME) {
+      const e = restyleQueue.shift()!;
+      if (e.removed()) continue;
+      batch.push(e);
+      cost += e.isEdge() ? 1 / EDGES_PER_NODE : 1;
+    }
+    // cytoscape takes an array of elements here; its types only name element definitions.
+    if (batch.length) (cy.collection(batch as unknown as cytoscape.CollectionArgument) as unknown as { updateStyle(): void }).updateStyle();
+    if (restyleQueue.length) { restyleFrame = requestAnimationFrame(restyleStep); return; }
+    restyling = false;
+    const done = restyled;
+    restyled = null;
+    done?.();
+  }
+  let moving = false;
   let sizeTimer = 0;
   function sizesSoon() {
     clearTimeout(sizeTimer);
@@ -164,6 +275,13 @@
     cy.batch(() => { for (const n of cy!.nodes()) { const on = chosen.has(n.id()); if (n.hasClass("named") !== on) n.toggleClass("named", on); } });
   }
 
+  // How many links are lit now. The more there are, the lighter each is drawn (see edge.near).
+  let litCount = 1;
+  function light(edges: cytoscape.EdgeCollection) {
+    litCount = Math.max(1, edges.length);
+    edges.addClass("near");
+  }
+
   function stylesheet(): cytoscape.StylesheetJson {
     // Reading a CSS variable is slow, so each colour is read once per restyle, not once per node.
     const colours = new Map<string, string>();
@@ -182,12 +300,13 @@
         "font-size": (n: cytoscape.NodeSingular) => labelFont(n) / z(),
         "min-zoomed-font-size": 0,
         "text-valign": "bottom", "text-margin-y": () => 2 / z(), "text-wrap": "ellipsis", "text-max-width": () => `${150 / z()}px`,
-        "text-background-color": t("surface"), "text-background-opacity": 0.8, "text-background-padding": () => `${1.5 / z()}px`,
-        "text-background-shape": "roundrectangle", "border-width": () => 1 / z(), "border-color": t("canvas"),
+        // A halo in the colour of the ground keeps a name readable over the links, without a box.
+        "text-outline-color": t("bg"), "text-outline-width": () => 2.5 / z(), "text-outline-opacity": 0.9, "font-weight": 500,
+        "border-width": () => 1 / z(), "border-color": t("bg"),
         // A name fades in when it is written, instead of appearing at once.
-        "text-opacity": 0, "transition-property": "text-opacity", "transition-duration": reducedMotion() ? 0 : 0.2 } },
+        "text-opacity": 0, "transition-property": "text-opacity, opacity", "transition-duration": reducedMotion() ? 0 : 0.25 } },
       // The fifth type on: a ring in place of a filled circle.
-      { selector: "node[?ring]", style: { "background-color": t("canvas"), "border-width": () => 2 / z(), "border-color": t("neutral-2") } },
+      { selector: "node[?ring]", style: { "background-color": t("bg"), "border-width": () => 2 / z(), "border-color": t("neutral-2") } },
       // A portrait fills the node, if the node is large enough to show it. The ring keeps the type colour.
       ...(g.portraits ? [{ selector: "node[image]", style: {
         "background-image": "data(image)", "background-fit": "cover" as const, "background-clip": "node" as const,
@@ -207,16 +326,27 @@
         "text-background-color": t("surface"), "text-background-opacity": 0.95, "text-background-padding": () => `${2 / z()}px`,
         "text-background-shape": "roundrectangle" } },
       // Straight "haystack" lines are the cheapest edges to draw, and co-discussion has no direction.
-      { selector: "edge.co", style: { "curve-style": "haystack", "haystack-radius": 0 } },
+      { selector: "edge.co", style: { "curve-style": "haystack", "haystack-radius": 0, "line-opacity": 0.7 } },
       // Links to episodes stay in the background, they are many and mostly say "named here".
       { selector: "edge.mention", style: { "curve-style": "haystack", "haystack-radius": 0, "line-style": "solid", "line-color": t("edge-episode") } },
       { selector: "edge.relation", style: { "line-style": "solid", "line-color": t("edge-relation"),
         "target-arrow-color": t("edge-relation"), "target-arrow-shape": g.arrows ? "triangle" : "none" } },
       { selector: "edge.relation.unverified", style: { "line-style": "dashed" } },
       { selector: "edge.lab, edge.hover, edge:selected", style: { label: "data(label)" } },
-      // The links of what is pointed at or selected stand out from the faint web.
-      { selector: "edge.near, edge.hover", style: { "line-color": t("ink-2"), "z-index": 9,
-        width: (e: cytoscape.EdgeSingular) => Math.max(1.2, 1.8 * e.data("width") * g.linkThickness) / z() } },
+      // The links of what is selected or pointed at are lit, not thickened: a hub can have hundreds,
+      // and thick lines would merge into a dark fan. Each stays thin (at most 1.2 px) and turns ink, as
+      // strongly as the number of lit links allows: a few read clearly, hundreds as a light spray, so
+      // the neighbours (in front, with their names) carry the emphasis. Named relations stay about twice
+      // as visible as "discussed together", and among those the stronger pairs read first.
+      { selector: "edge.near", style: { "z-index": 9, "line-color": t("ink"), "target-arrow-color": t("ink"),
+        width: (e: cytoscape.EdgeSingular) => Math.max(0.6, Math.min(1.2, e.data("width") * g.linkThickness * 0.75)) / z(),
+        "line-opacity": (e: cytoscape.EdgeSingular) => {
+          const crowd = Math.min(1, 6 / Math.sqrt(litCount));
+          return e.hasClass("relation") ? Math.max(0.3, 0.85 * crowd) : Math.max(0.1, (0.2 + 0.25 * Math.min(1, e.data("width") / 1.6)) * crowd);
+        } } },
+      // Only the one link under the pointer grows and says what it is.
+      { selector: "edge.hover", style: { "z-index": 11, "line-color": t("ink"), "target-arrow-color": t("ink"), "line-opacity": 1,
+        width: (e: cytoscape.EdgeSingular) => Math.max(1.6, 1.6 * e.data("width") * g.linkThickness) / z() } },
       { selector: "edge:selected", style: { width: () => 3 / z(), "line-color": t("ink"), "target-arrow-color": t("ink") } },
       { selector: "node.hover, node.near, node.pointed", style: { "z-index": 10, opacity: 1 } },
       { selector: ".dim", style: { opacity: 0.15 } },
@@ -230,6 +360,34 @@
       ...s.edges.map((e) => ({ group: "edges" as const, data: { id: e.id, source: e.source, target: e.target, label: e.label, width: e.width },
         classes: [e.kind === "relation" ? "relation" : e.kind === "mentioned_in" ? "mention" : "co", e.kind === "relation" && !e.verified ? "unverified" : "", e.showLabel ? "lab" : ""].join(" ") })),
     ];
+  }
+
+  /**
+   * Brings the drawing to these elements in place: what left is removed, what is new is added, what
+   * stays keeps its element, with its data changed only where it differs. Cytoscape then reuses the
+   * pictures it keeps of the elements that stayed; removing and adding everything cost 77 ms on a
+   * map of 411 nodes against 19 ms for adding a dozen. A link keeps its ends under its id.
+   */
+  function syncElements(s: GraphSpec) {
+    if (!cy) return;
+    const defs = elements(s);
+    const wanted = new Set(defs.map((d) => d.data.id!));
+    cy.batch(() => {
+      cy!.elements().filter((e) => !wanted.has(e.id())).remove();
+      const fresh: cytoscape.ElementDefinition[] = [];
+      for (const d of defs) {
+        const el = cy!.getElementById(d.data.id!);
+        if (el.empty()) { fresh.push(d); continue; }
+        const now = el.data(), changed: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(d.data)) if (now[k] !== v) changed[k] = v;
+        for (const k of Object.keys(now)) if (!(k in d.data)) el.removeData(k);
+        if (Object.keys(changed).length) el.data(changed);
+        // The classes the data gives; those the view adds (names, dimming) are set again after.
+        if (d.group === "nodes") el.toggleClass("focus", String(d.classes ?? "") === "focus");
+        else el.toggleClass("lab", String(d.classes ?? "").split(" ").includes("lab"));
+      }
+      cy!.add(fresh);
+    });
   }
 
   function post(message: LayoutRequest) {
@@ -251,22 +409,88 @@
         store.set(id, p);
       });
     });
-    if (fitWhenSettled) { fitWhenSettled = false; arranging = false; if (followScreen) fitView(); sizesSoon(); }
+    // Hidden, it fits now (the home page's sky glides to this camera) and once more when shown,
+    // when the map has its real size and panels.
+    if (fitWhenSettled) { fitWhenSettled = false; arranging = false; placesFinal = true; if (!untrack(() => shown)) fitWhenShown = true; if (followScreen) fitView(); sizesSoon(); }
+    if (restPending) {
+      restPending = false; placesFinal = true;
+      // Hidden (the change was made on another page), the view fits when the map is shown again.
+      if (fitOnRest) { fitOnRest = false; if (!untrack(() => shown)) fitWhenShown = true; else if (followScreen && !app.ui.threeD) fitView(true); }
+    }
   }
 
   function receive(ev: MessageEvent<LayoutReply>) {
     if (ev.data.run !== run) return;
     latest = ev.data.xy;
     if (ev.data.settled) fitWhenSettled = true;
-    frame ||= requestAnimationFrame(draw);
+    if (ev.data.ended) restPending = true;
+    if (untrack(() => shown)) frame ||= requestAnimationFrame(draw);
+    // Hidden, a layout that came to rest is drawn once at idle, so the map is shown as it rests.
+    else if (ev.data.settled || ev.data.ended) settleHidden();
   }
+  // A map made while another page is open takes its settled places and camera once, when the
+  // browser is idle. The home page's sky then glides to the places the map really opens with, and
+  // the map, shown, starts exactly there (before, it kept its first places and moved on showing).
+  let hiddenIdle = 0;
+  const whenIdle = (f: () => void) => (window.requestIdleCallback ? window.requestIdleCallback(f, { timeout: 1500 }) : window.setTimeout(f, 200));
+  const cancelIdle = (h: number) => (window.cancelIdleCallback ? window.cancelIdleCallback(h) : clearTimeout(h));
+  function settleHidden() {
+    cancelIdle(hiddenIdle);
+    hiddenIdle = whenIdle(() => { hiddenIdle = 0; if (!untrack(() => shown) && latest) draw(); });
+  }
+  // The map stays made while another page is open (App.svelte). Hidden, it draws nothing: the
+  // worker's positions are kept, and the newest are drawn once when the map is shown again.
+  const shown = $derived(app.view === "explore");
+
+  // Bursts of light (mapLight.ts). Entering the map lights every named relation for a moment;
+  // selecting a topic or an episode lights its own links, replacing the burst before; letting go
+  // ends it. Each selection is a new object, so choosing the same topic again lights it again.
+  // Coming in with something selected lights that, the more telling of the two.
+  let wasShown = false;
+  $effect(() => {
+    const on = shown, sel = app.selection, lit = lights;
+    const id = sel?.kind === "entity" || sel?.kind === "episode" ? sel.id : null;
+    if (!lit) return;
+    untrack(() => {
+      const entered = on && !wasShown;
+      wasShown = on;
+      if (!on) lit.calm();
+      else if (id) lit.flash(id);
+      else if (entered) lit.flash(null);
+      else lit.calm();
+    });
+  });
+  // The layers pause in 3D, while the layout settles and away from the map, and run again after.
+  $effect(() => { void [app.ui.threeD, arranging, shown, app.focus]; untrack(() => lights?.wake()); });
+  $effect(() => { if (shown && latest) frame ||= requestAnimationFrame(draw); });
+  // The filter panel takes the left of the map: when it has slid open or closed (the pills glide
+  // with it), a view that follows the picture glides into the free part again. The details panel
+  // moves nothing: the picture is laid out for it (plannedZoom).
+  $effect(() => {
+    const el = chrome;
+    if (!el) return;
+    const done = (ev: TransitionEvent) => {
+      if (ev.target !== el || ev.propertyName !== "left") return;
+      if (followScreen && untrack(() => shown && !app.ui.threeD && !timeOn)) fitView(true);
+    };
+    el.addEventListener("transitionend", done);
+    return () => el.removeEventListener("transitionend", done);
+  });
+  // Cytoscape keeps the size it last measured, and a map shown again may have another: it measures
+  // again, and its resize event fits the view to the whole picture (create, "resize").
+  $effect(() => { if (shown && fitWhenShown) { fitWhenShown = false; requestAnimationFrame(() => { if (!untrack(() => app.ui.threeD)) cy?.resize(); }); } });
 
   function stopForces() {
     run++;
     post({ type: "stop" });
   }
 
-  const forceSettings = (): Forces => ({ ...$state.snapshot(app.graph), aspect: cy && cy.height() ? cy.width() / cy.height() : 1 });
+  // Room for hubs (forces.ts) on the whole map, and at half strength in an exploration, where the
+  // full push cost up to a fifth of the names (ARCHITECTURE.md, "Layout"). Longer links around busy
+  // items (hubRoom) only on the whole map: in an exploration they added crossings (layout-eval, HUBS=1).
+  const forceSettings = (): Forces => ({ ...$state.snapshot(app.graph), aspect: cy && cy.height() ? cy.width() / cy.height() : 1,
+    hubCharge: (app.graph.hubCharge ?? 0) * (app.mode === "full" ? 1 : EXPLORATION_HUB),
+    hubRoom: app.mode === "full" ? app.graph.hubRoom ?? 0 : 0 });
 
   /**
    * The zoom the picture will be seen at, as the room nodes need depends on it: their size is
@@ -304,22 +528,34 @@
     if (laidOutWith !== layout) { positions.full.clear(); positions.focused.clear(); laidOutWith = layout; followScreen = true; stretch = 1; }
     const planned = plannedZoom(s, mode);
     const nodes: SimNode[] = s.nodes.map((n) => { const r = roomFor(n, g, mode, planned); return { id: n.id, r, keep: r, tx: n.tx }; });
+    // A change that leaves items out (a filter, a type, a lower level) is laid out afresh: the rest,
+    // kept at their old places, stood spread over room meant for many more, far apart, with the old
+    // crowding still in them, and spreading from there did not undo it (tried 2026-12-05). Only
+    // added items (an exploration growing, a selection) keep the picture and spread it again.
+    // Not on the line of episodes, where every item has its place by date anyway.
+    const ids = new Set(nodes.map((n) => n.id));
+    if (!time && [...laidOut[mode]].some((id) => !ids.has(id))) { positions[mode].clear(); followScreen = true; stretch = 1; }
+    laidOut[mode] = ids;
     const links = simLinks(s, time);
     let fresh: boolean;
     if (mode === "focused") {
       if (first !== laidOutRoot) { positions.focused.clear(); laidOutRoot = first; followScreen = true; stretch = 1; }
       const known = new Set(nodes.filter((n) => positions.focused.has(n.id)).map((n) => n.id));
       fresh = seed(nodes, links, positions.focused, g.linkDistance) === 1;
-      // In an exploration, items already placed stay where they are and only new ones move.
+      // In an exploration, items already placed move on from where they are (RESPREAD_HEAT), so a
+      // growing picture keeps its busy items apart; pinned, they had piled up in the middle
+      // (ARCHITECTURE.md, "Layout"). On the line of episodes they stay put.
       for (const n of nodes) {
-        if (known.has(n.id)) { n.fx = n.x; n.fy = n.y; }
+        if (known.has(n.id) && time) { n.fx = n.x; n.fy = n.y; }
         else if (fresh && !time && n.id === first) { n.x = n.fx = 0; n.y = n.fy = 0; }
       }
       clearTimeout(fitTimer);
       // With the axis the view stays where it is: it already shows the whole line.
-      if (!fresh && !time && followScreen) fitTimer = window.setTimeout(() => cy?.animate({ fit: { eles: cy.elements(), padding: 50 } }, { duration: 400, complete: capZoom }), 900);
+      // Not if the user has moved the view meanwhile: their camera wins (takeCamera).
+      fitOnRest = !fresh && !time;
     } else {
       fresh = seed(nodes, links, positions.full) > 0.5;
+      fitOnRest = !fresh && !time;
       // Selecting something can add a few topics to the map. Those already there stay put.
       if (!fresh && time) for (const n of nodes) if (positions.full.has(n.id)) { n.fx = n.x; n.fy = n.y; }
     }
@@ -335,7 +571,9 @@
     // and there is no moment in which they lie on top of others.
     const settleFirst = fresh || time || reducedMotion() || links.length > LARGE;
     arranging = (fresh || links.length > LARGE) && settleFirst && nodes.length > 150;
-    post({ type: "start", run, nodes, links, settings: g, settle: settleFirst });
+    placesFinal = false;
+    if (settleFirst) fitOnRest = false;
+    post({ type: "start", run, nodes, links, settings: g, settle: settleFirst, heat: RESPREAD_HEAT });
   }
 
   /**
@@ -437,15 +675,46 @@
     cy.viewport({ zoom: level, pan: { x: level < fit ? cy.width() / 2 : keepLineOnScreen(level, x), y } });
   }
 
+  /**
+   * The camera that shows the whole picture in the free part of the map: below the row of pills and
+   * between the side panels, which lie over the map on the full-window page. A plain fit used the
+   * whole window, so items at the top stood under the pills. Never closer than FIT_MAX_ZOOM.
+   */
+  function freeFit(padding: number): { zoom: number; pan: { x: number; y: number } } | null {
+    if (!cy || cy.elements().empty()) return null;
+    const w = cy.width(), h = cy.height(), box = container.getBoundingClientRect();
+    let top = 0, left = 0, right = 0;
+    // Only where the pills float over the map (not on a phone, where they stand above it).
+    const c = chrome?.getBoundingClientRect();
+    if (c && c.width > 0 && getComputedStyle(chrome!).position === "absolute") {
+      top = Math.max(0, c.bottom - box.top);
+      left = Math.max(0, c.left - box.left - 12);
+      right = Math.max(0, box.right - c.right - 12);
+    }
+    const bb = cy.elements().boundingBox();
+    const fw = Math.max(1, w - left - right - 2 * padding), fh = Math.max(1, h - top - 2 * padding);
+    const zoom = Math.max(cy.minZoom(), Math.min(FIT_MAX_ZOOM, fw / Math.max(1, bb.w), fh / Math.max(1, bb.h)));
+    const mid = { x: bb.x1 + bb.w / 2, y: bb.y1 + bb.h / 2 };
+    return { zoom, pan: { x: left + (w - left - right) / 2 - zoom * mid.x, y: top + (h - top) / 2 - zoom * mid.y } };
+  }
+
   /** The whole line of episodes across the width with the line itself in the middle, or everything. */
   function fitView(animate = false) {
     if (!cy) return;
     const length = untrack(() => lineLength), line = untrack(() => timeOn) && length > 0;
-    if (!line) { setStretch(1); cy.fit(undefined, 40); capZoom(); return; }
+    if (!line) {
+      setStretch(1);
+      // Asked for by the fit button, the view glides there, on the curve the rest of the app uses.
+      const view = freeFit(40);
+      if (!view) return;
+      if (animate && !reducedMotion()) { glide?.stop(); cy.stop(true).animate(view, { duration: DURATION.slow, easing: "ease-out-cubic" }); }
+      else cy.viewport(view);
+      return;
+    }
     // A view zoomed out past full width stays as far out when the screen changes.
     const zoom = (cy.width() - 2 * AXIS_MARGIN) / length / stretch;
     const pan = { x: cy.width() / 2, y: (cy.height() - AXIS_HEIGHT) / 2 };
-    if (animate && !reducedMotion()) cy.animate({ zoom, pan }, { duration: 250 });
+    if (animate && !reducedMotion()) { glide?.stop(); cy.stop(true).animate({ zoom, pan }, { duration: DURATION.slow, easing: "ease-out-cubic" }); }
     else cy.viewport({ zoom, pan });
     // Sizes depend on the zoom. A view set before the graph is first drawn must not keep the first ones.
     sizesSoon();
@@ -463,6 +732,22 @@
   }
 
   /** Brings the selected item's neighbourhood forward, so one item can be looked at in a full map. */
+  // Pointing at a topic in the details lights it and its links on the map, as hovering it would.
+  $effect(() => {
+    const id = app.pointed;
+    if (!cy) return;
+    const el = id ? cy.getElementById(id) : null;
+    if (!el?.length) { untrack(showSelection); return; }
+    cy.batch(() => {
+      const near = el.closedNeighborhood();
+      cy!.elements().removeClass("dim near hover pointed");
+      cy!.elements().not(near).addClass("dim");
+      near.nodes().addClass("hover");
+      el.addClass("pointed");
+      light(el.connectedEdges());
+    });
+  });
+
   function showSelection() {
     if (!cy) return;
     const sel = untrack(() => app.selection);
@@ -479,14 +764,14 @@
         const edges = nodes.edgesWith(nodes).intersection(a.connectedEdges().union(b.connectedEdges()));
         cy!.elements().not(nodes.union(edges)).addClass("dim");
         nodes.addClass("near");
-        edges.addClass("near");
+        light(edges);
         return;
       }
       if (!el?.length) return;
       const around = el.closedNeighborhood();
       cy!.elements().not(around).addClass("dim");
       around.nodes().addClass("near");
-      el.connectedEdges().addClass("near");
+      light(el.connectedEdges());
     });
     labelsSoon();
   }
@@ -498,6 +783,9 @@
     cy!.layout({ name: "preset", positions: (n: cytoscape.NodeSingular) => step.get(n.id()) ?? { x: 0, y: 0 }, fit: true, padding: 80 } as cytoscape.LayoutOptions).run();
     capZoom();
     if (cy!.zoom() > 1.3) cy!.zoom({ level: 1.3, renderedPosition: { x: cy!.width() / 2, y: cy!.height() / 2 } });
+    // The chain is placed at once: its places are final (mapPlaces).
+    latest = null;
+    placesFinal = true;
   }
 
   // Fitting a handful of items would blow them up to fill the screen. Past this zoom the
@@ -505,6 +793,25 @@
   const FIT_MAX_ZOOM = 1.3;
   function capZoom() {
     if (cy && cy.zoom() > FIT_MAX_ZOOM) cy.zoom({ level: FIT_MAX_ZOOM, renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } });
+  }
+
+  /** The clicked item glides to the middle of the free part of the map, beside the details. The
+   *  zoom stays, so what was around it stays in sight. */
+  function glideTo(node: cytoscape.NodeSingular) {
+    if (!cy || reducedMotion() || app.path) return;
+    const room = container.closest(".immersive") && window.innerWidth > 760 ? 392 : 0;
+    const p = node.renderedPosition();
+    cy.stop(true).animate({ panBy: { x: (cy.width() - room) / 2 - p.x, y: cy.height() / 2 + 30 - p.y } }, { duration: 650, easing: "ease-in-out-cubic" });
+  }
+
+  /**
+   * The user takes the camera: a gesture stops any camera movement the app started (gliding to a
+   * selected node, fitting the picture) and any fit still waiting, so the view never fights the hand.
+   */
+  function takeCamera() {
+    if (!cy) return;
+    clearTimeout(fitTimer);
+    cy.stop(true, false);
   }
 
   function create(): cytoscape.Core {
@@ -516,12 +823,14 @@
       menu = null;
       if (ev.target.data("episode")) app.selectEpisode(ev.target.id());
       else app.selectEntity(ev.target.id());
+      glideTo(ev.target);
     });
     core.on("viewport resize", () => {
       viewportFrame ||= requestAnimationFrame(() => {
         viewportFrame = 0;
         viewport = { zoom: core.zoom() * stretch, pan: core.pan().x, width: core.width() };
       });
+      if (followsZoom()) { moving = true; applyZoomToSizes(); moving = false; }
       sizesSoon();
       labelsSoon();
     });
@@ -531,6 +840,8 @@
       // A click on empty space lets go of what is selected. A connection stays until it is cleared.
       if (!app.path || app.selection?.kind !== "path") app.closePanel();
     });
+    // A press on the empty canvas starts a drag of the view.
+    core.on("tapstart", (ev) => { if (ev.target === core) { glide?.stop(); takeCamera(); } });
     core.on("dragpan pinchzoom", () => {
       // The line never leaves the screen's width, so at full width only up and down can move.
       if (untrack(lineZoom) === null) { followScreen = false; return; }
@@ -557,12 +868,11 @@
     core.on("mouseout", "edge", (ev) => ev.target.removeClass("hover"));
     core.on("mouseover", "node", (ev) => glide?.active() ? undefined : core.batch(() => {
       const near = ev.target.closedNeighborhood();
-      core.elements().not(near).addClass("dim");
       core.elements().removeClass("dim");
       core.elements().not(near).addClass("dim");
       near.nodes().addClass("hover");
       ev.target.addClass("pointed");
-      ev.target.connectedEdges().addClass("hover");
+      light(ev.target.connectedEdges());
     }));
     core.on("mouseout", "node", () => glide?.active() ? undefined : showSelection());
     // Dragging pins a node and the rest of the graph follows, like in Obsidian.
@@ -588,7 +898,10 @@
   $effect(() => {
     const s = spec;
     if (!container) return;
-    cy ??= create();
+    if (!cy) {
+      cy = create();
+      lights = startLight(cy, glowLayer, lightLayer, () => untrack(() => app.focus), () => untrack(() => app.ui.threeD || arranging || !shown));
+    }
     const nodes = `${app.mode}|${app.path ? "path" : ""}|${layoutKey}|${s.nodes.map((n) => n.id).join()}`;
     const edges = s.edges.map((e) => e.id).join();
     // Only the links of one item changed: nothing else moves or is rebuilt.
@@ -600,15 +913,18 @@
         const have = new Set(cy!.edges().map((e) => e.id()));
         cy!.add(elements({ nodes: [], edges: s.edges.filter((e) => !have.has(e.id)) }));
       });
-      post({ type: "links", run, links: simLinks(s, untrack(() => timeOn)), settings: untrack(forceSettings) });
+      const t = untrack(() => timeOn);
+      placesFinal = false;
+      const settleLinks = t || reducedMotion() || s.edges.length > LARGE;
+      fitOnRest = !settleLinks && !t;
+      post({ type: "links", run, links: simLinks(s, t), settings: untrack(forceSettings), settle: settleLinks, heat: RESPREAD_HEAT });
       untrack(showSelection);
       return;
     }
     if (nodes !== nodesKey || edges !== edgesKey) {
       nodesKey = nodes;
       edgesKey = edges;
-      cy.elements().remove();
-      cy.add(elements(s));
+      syncElements(s);
       drawn = new Map(cy.nodes().map((n) => [n.id(), n]));
       // Internal renderer flag: cytoscape reads it on every frame, so it can follow the graph size.
       (cy as unknown as { renderer(): { textureOnViewport: boolean } }).renderer().textureOnViewport = s.edges.length > LARGE;
@@ -636,7 +952,7 @@
   // on the first run, when nothing has changed: that would set a finished layout moving again.
   let forcesSeen = false;
   $effect(() => {
-    void [app.graph.center, app.graph.repel, app.graph.linkForce, app.graph.linkDistance, app.graph.gap, app.graph.nodeSize];
+    void [app.graph.center, app.graph.repel, app.graph.linkForce, app.graph.linkDistance, app.graph.gap, app.graph.nodeSize, app.graph.hubCharge];
     if (!forcesSeen) { forcesSeen = true; return; }
     untrack(() => {
       const g = forceSettings();
@@ -659,6 +975,7 @@
       if (!cy || !container.contains(ev.target as Node)) return;
       ev.preventDefault();
       ev.stopPropagation();
+      takeCamera();
       followScreen = false;
       const box = container.getBoundingClientRect();
       glide?.wheel(ev, { x: ev.clientX - box.left, y: ev.clientY - box.top });
@@ -679,7 +996,25 @@
     return () => { media.removeEventListener("change", restyle); observer.disconnect(); resize.disconnect(); };
   });
 
-  onDestroy(() => { clearTimeout(sizeTimer); clearTimeout(labelTimer); clearTimeout(roomTimer); worker?.terminate(); cancelAnimationFrame(frame); cancelAnimationFrame(viewportFrame); clearTimeout(fitTimer); cy?.destroy(); });
+  // The home page's sky asks where the topics stand, so they can glide there (lib/sky.svelte.ts).
+  // Only a settled map has places to offer; while it is still arranging, the sky comes forward as a
+  // whole instead of gliding to places that are about to change.
+  mapPlaces.get = () => {
+    if (!cy || app.ui.threeD || !container || !placesFinal || latest) return null;
+    const box = container.getBoundingClientRect(), out = new Map<string, { x: number; y: number; r: number }>();
+    cy.nodes().forEach((n) => { if (n.visible()) { const p = n.renderedPosition(); out.set(n.id(), { x: box.left + p.x, y: box.top + p.y, r: sizeOnScreen(n) / 2 }); } });
+    return out;
+  };
+  // And which links it draws now, so the passage (Genesis.svelte) shows the picture it lands on: an
+  // exploration, a connection, a period, not always the whole map.
+  // The same choice as buildGraph (graph.ts): a chain's own links, an exploration's, or the map's.
+  mapPlaces.links = () => untrack(() => {
+    const ids = new Set(spec.nodes.map((n) => n.id));
+    const chosen = app.path ? app.path.edges : exploring && app.scene ? app.scene.edges : app.mapEdges;
+    return chosen.filter((e) => ids.has(e.source) && ids.has(e.target));
+  });
+  onDestroy(() => { mapPlaces.get = null; mapPlaces.links = null; });
+  onDestroy(() => { clearTimeout(sizeTimer); clearTimeout(labelTimer); clearTimeout(roomTimer); worker?.terminate(); cancelAnimationFrame(frame); cancelAnimationFrame(viewportFrame); clearTimeout(fitTimer); cancelIdle(hiddenIdle); lights?.stop(); lights = null; cy?.destroy(); });
 
   /** Closes the node menu, then runs its action on the item it was opened for. */
   function fromMenu(action: (id: string) => void) {
@@ -703,14 +1038,18 @@
     if (!cy) return;
     const level = Math.max(zoomFloor(), Math.min(cy.maxZoom(), cy.zoom() * factor));
     if (level > (lineZoom() ?? Infinity) * 1.001 || lineZoom() === null) followScreen = false;
-    zoomTo(level, { x: cy.width() / 2, y: cy.height() / 2 });
+    // The buttons glide like the wheel, so a click is a movement and not a jump.
+    if (glide) glide.by(factor, { x: cy.width() / 2, y: cy.height() / 2 });
+    else zoomTo(level, { x: cy.width() / 2, y: cy.height() / 2 });
   };
 </script>
 
 <div class="canvas card">
-  <!-- What is being looked at on the left, and things that open something on the right. -->
-  {#if !app.ui.full}
-    <div class="toolbar">
+  <!-- The map's controls flow as pills from the top left: what is being looked at (with the way to a
+       connection), the legend, and the selection. They wrap instead of stacking in fixed rows, and
+       keep clear of the filters at the left and the details at the right. -->
+  <div class="chrome" bind:this={chrome}>
+  <div class="toolbar">
       <nav class="scope" aria-label="What the map shows">
         <BackToResults />
         {#if app.path || app.selection?.kind === "nopath"}
@@ -745,24 +1084,21 @@
           {/if}
           {#if app.steps.length}<button class="linkish" onclick={() => app.resumeExploration()}>Back to {label(app.steps[0].id)}</button>{/if}
         {/if}
-      </nav>
-      <span class="actions">
-        <button class="btn ghost" aria-expanded={app.ui.connectOpen} onclick={() => (app.ui.connectOpen = !app.ui.connectOpen)}>
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 15l6-6M7 11l-2 2a4 4 0 0 0 6 6l2-2M17 13l2-2a4 4 0 0 0-6-6l-2 2" /></svg>Find a connection
-        </button>
-        <span class="seg" role="group" aria-label="2D or 3D">
-          <button aria-pressed={!app.ui.threeD} onclick={() => (app.ui.threeD = false)} title="The flat graph">2D</button>
-          <button aria-pressed={app.ui.threeD} onclick={() => (app.ui.threeD = true)} disabled={!app.hasLifespans}
-            title={app.hasLifespans ? `A space-time cube: height is when the ${typeStyle(app.idx!.site.lifespan_type!).plural} lived, the network spreads out sideways` : "This archive has no lifespans to show in 3D"}>3D</button>
+        <span class="connect">
+          <button class="btn ghost" aria-expanded={app.ui.connectOpen} title="Find a connection" onclick={() => (app.ui.connectOpen = !app.ui.connectOpen)}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 15l6-6M7 11l-2 2a4 4 0 0 0 6 6l2-2M17 13l2-2a4 4 0 0 0-6-6l-2 2" /></svg><span class="long">Find a connection</span><span class="short">Connect</span>
+          </button>
+          {#if app.ui.connectOpen}<ConnectBox />{/if}
         </span>
-        <button class="btn quiet icon" aria-label="Give the graph the whole window" onclick={() => (app.ui.full = true)} title="Give the graph the whole window">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9V3h6M21 9V3h-6M3 15v6h6M21 15v6h-6" /></svg>
-        </button>
-      </span>
+      </nav>
     </div>
-    {#if !app.path}<LegendRow spec={app.ui.threeD ? spec3D : spec} />{/if}
-  {/if}
+  {#if !app.path}<LegendRow spec={app.ui.threeD ? spec3D : spec} />{/if}
+  <ActiveFilters pill />
+  <SelectionBar />
+  </div>
   <div class="stage" bind:this={stage}>
+    <canvas class="light" bind:this={glowLayer} aria-hidden="true"></canvas>
+    <canvas class="light over" bind:this={lightLayer} aria-hidden="true"></canvas>
     <div class="cy" class:arranging class:away={app.ui.threeD} bind:this={container} role="img" aria-label="Graph of {spec.nodes.length} topics and {spec.edges.length} connections"></div>
     {#if app.ui.threeD}
       {#await import("./Graph3D.svelte")}
@@ -787,9 +1123,7 @@
       <PublicationAxis scale={app.publication!} {...viewport} />
     {/if}
 
-    <!-- These stay in full view: it gives the graph more room, not fewer ways to work with it. -->
-    <SelectionBar />
-    {#if app.ui.connectOpen}<ConnectBox />{/if}
+    <!-- Full view gives the graph more room, not fewer ways to work with it: everything stays. -->
 
     {#if menu && !app.ui.threeD}
       <div class="menu card" role="menu" style:left="{menu.x}px" style:top="{menu.y}px">
@@ -808,26 +1142,53 @@
       </div>
     {/if}
 
-    {#if app.ui.full && !app.ui.connectOpen}
-      <span class="leave">
-        {#if exploring && app.steps.length > 1}<button class="btn ghost" onclick={() => app.back()} title="Undo the last step">Undo</button>{/if}
-        <button class="btn ghost" onclick={() => (app.ui.full = false)} title="Back to the normal view (Esc)">Leave full view</button>
-      </span>
-    {/if}
-    {#if !app.ui.threeD}
-      <div class="overlay zoom card" class:raised={timeOn} role="group" aria-label="Zoom">
-        <button aria-label="Zoom in" title="Zoom in" onclick={() => zoomBy(1.25)}>+</button>
-        <button aria-label="Zoom out" title="Zoom out" onclick={() => zoomBy(0.8)}>−</button>
-        <button aria-label="Fit the graph to the screen" title="Fit the graph to the screen" onclick={() => { followScreen = true; setStretch(1); fitView(true); }}>⤢</button>
-      </div>
-    {/if}
+    <!-- How the map is viewed, in the column every picture has at the bottom left (ViewControls). -->
+    <ViewControls raised={timeOn && !app.ui.threeD} zoom={app.ui.threeD ? undefined : { zoomIn: () => zoomBy(1.25), zoomOut: () => zoomBy(0.8), home: () => { followScreen = true; setStretch(1); fitView(true); }, homeLabel: "Fit the graph to the screen" }}>
+      <button class="dim" aria-pressed={!app.ui.threeD} onclick={() => (app.ui.threeD = false)} title="The flat graph">2D</button>
+      <button class="dim" aria-pressed={app.ui.threeD} onclick={() => (app.ui.threeD = true)} disabled={!app.hasLifespans}
+        title={app.hasLifespans ? `A space-time cube: height is when the ${typeStyle(app.idx!.site.lifespan_type!).plural} lived, the network spreads out sideways` : "This archive has no lifespans to show in 3D"}>3D</button>
+    </ViewControls>
   </div>
 </div>
 
 <style>
   .canvas { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; container-type: inline-size; }
+  /* Full-window map (App.svelte): no frame, and the controls float over the picture as glass pills. */
+  @media (min-width: 761px) {
+    :global(.immersive) .canvas { position: relative; border: 0; border-radius: 0; background: none; }
+    :global(.immersive) .stage { border-radius: 0; }
+    /* The pills flow from the top left and wrap; they keep clear of both side panels and glide with them. */
+    :global(.immersive) .chrome { position: absolute; z-index: 6; top: var(--chrome-top); left: calc(12px + var(--filter-room, 0px)); right: calc(12px + var(--panel-room, 0px));
+      display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; pointer-events: none;
+      transition: left var(--slow) var(--ease), right var(--slow) var(--ease); }
+    :global(.immersive) .toolbar { display: contents; }
+    :global(.immersive) .chrome > :global(*), :global(.immersive) .toolbar > * { pointer-events: auto; }
+    :global(.immersive) .toolbar > *, :global(.immersive) .chrome > :global(.legend), :global(.immersive) .chrome > :global(.active) { flex: 0 1 auto; min-width: 0; max-width: 100%; min-height: 40px; border: 1px solid var(--line); border-radius: 14px;
+      background: var(--glass); backdrop-filter: blur(14px) saturate(1.2); -webkit-backdrop-filter: blur(14px) saturate(1.2); box-shadow: var(--shadow-s); }
+    /* The scope comes first and lies above the rest, so the connection box it opens covers the legend. */
+    :global(.immersive) .toolbar > * { position: relative; z-index: 2; padding: 4px 6px 4px 12px; animation: rise 0.5s var(--ease) 80ms both; }
+    :global(.immersive) .chrome > :global(.legend) { padding: 4px 8px; animation: rise 0.5s var(--ease) 160ms both; }
+    :global(.immersive) .chrome > :global(.legend .gap) { flex: none; width: 14px; }
+    :global(.immersive) .chrome > :global(.active) { display: flex; align-items: center; padding: 4px 6px 4px 12px; animation: rise 0.5s var(--ease) 200ms both; }
+    :global(.immersive) .chrome > :global(.pop) { position: relative; top: auto; left: auto; border-radius: 14px; }
+    :global(.immersive) .toolbar :global(.seg) { background: none; padding: 0; gap: 2px; }
+    :global(.immersive) .toolbar :global(.seg button) { border-radius: 10px; padding: 6px 10px; }
+    :global(.immersive) .toolbar :global(.seg button[aria-pressed="true"]) { background: color-mix(in srgb, var(--ink) 9%, transparent); box-shadow: none; }
+    :global(.immersive) .toolbar :global(.btn.ghost) { border-color: transparent; background: none; border-radius: 10px; }
+    :global(.immersive) .toolbar :global(.btn.ghost:hover), :global(.immersive) .toolbar :global(.seg button:hover) { background: color-mix(in srgb, var(--ink) 7%, transparent); }
+    :global(.immersive) .scope { flex-wrap: nowrap; }
+    :global(.immersive) .scope .crumbs { flex: none; flex-wrap: nowrap; white-space: nowrap; }
+    :global(.immersive) .scope .add { flex: 0 1 200px; min-width: 120px; }
+    :global(.immersive) .chrome:global([data-tight]) .scope .add { flex: 0 0 130px; min-width: 0; }
+    :global(.immersive) .chrome:global([data-tight]) .connect .long { display: none; }
+    :global(.immersive) .chrome:global([data-tight]) .connect .short { display: inline; }
+  }
   .toolbar { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; padding: 6px 8px 6px 12px; border-bottom: 1px solid var(--line); }
   .scope { flex: 1 1 320px; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 13px; }
+  /* The way to a connection ends the scope, behind a thin line; its box opens under it. */
+  .connect { position: relative; display: inline-flex; align-items: center; padding-left: 8px; border-left: 1px solid var(--line); }
+  .connect .short { display: none; }
+  .connect :global(.box) { top: calc(100% + 10px); left: 0; right: auto; max-width: calc(100vw - 32px); }
   .scope > b { font-weight: 600; font-size: 14px; }
   .crumb { flex: none; font-size: 13px; }
   .crumbs { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; list-style: none; min-width: 0; color: var(--ink-3); }
@@ -836,29 +1197,26 @@
   .crumbs li.last b { color: var(--ink); font-weight: 600; }
   .pairlink { font-size: 13px; font-weight: 600; color: var(--ink); }
   .add { flex: 0 1 230px; min-width: 140px; display: flex; }
-  .actions { margin-left: auto; display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-  @media (max-width: 760px) { .toolbar { padding: 4px 6px 4px 10px; } .scope { flex-basis: 100%; } .actions { margin-left: 0; } }
-  .leave { position: absolute; z-index: 7; top: 8px; right: 10px; display: flex; gap: 6px; }
-  .leave .btn { box-shadow: var(--shadow); }
+  /* On a phone the controls sit above the map in the page's flow. */
+  .chrome { display: contents; }
+  @media (max-width: 760px) { .toolbar { padding: 4px 6px 4px 10px; } .scope { flex-basis: 100%; } .connect { border-left: 0; padding-left: 0; } }
   .menu { position: absolute; z-index: 8; display: flex; flex-direction: column; padding: 6px; min-width: 210px; box-shadow: var(--shadow);
     transform: translate(12px, 12px); }
   .menu strong { font-size: 12.5px; padding: 4px 8px 6px; color: var(--ink-3); font-weight: 600; }
   .menu button { border: 0; background: none; text-align: left; padding: 7px 8px; border-radius: 6px; cursor: pointer; color: inherit; font: inherit; font-size: 13px; }
   .menu button:hover { background: var(--surface-2); }
-  .stage { position: relative; flex: 1; min-height: 0; background: var(--canvas); border-radius: 0 0 var(--radius) var(--radius); }
-  .cy { position: absolute; inset: 0; z-index: 1; transition: opacity 0.2s; }
-  .cy.arranging { opacity: 0; }
+  /* The map lies on the same ground as the home page (--bg, as the 3D view), so the passage between
+     them changes no colour and the map reads as the sky behind the home page, come closer. */
+  .stage { position: relative; flex: 1; min-height: 0; border-radius: 0 0 var(--radius) var(--radius); background: var(--bg); }
+  .light { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 0; pointer-events: none; }
+  .light.over { z-index: 2; }
+  /* A new picture settles in: it fades in and grows slightly into place. */
+  .cy { position: absolute; inset: 0; z-index: 1; transition: opacity 0.6s var(--ease), transform 0.9s var(--ease); }
+  .cy.arranging { opacity: 0; transform: scale(0.97); }
   /* Kept alive under the 3D view, so switching back is instant and keeps the 2D layout. */
   .cy.away { visibility: hidden; }
   .center { position: absolute; inset: 0; z-index: 2; display: grid; place-items: center; text-align: center; padding: 24px; pointer-events: none; }
   .nothing { place-content: center; gap: 10px; }
   .nothing button { pointer-events: auto; }
   .nothing p { margin: 0; }
-  .overlay { position: absolute; z-index: 5; }
-  .raised { margin-bottom: 34px; }
-  .zoom { right: 10px; bottom: 10px; display: flex; flex-direction: column; overflow: hidden; }
-  .zoom button { border: 0; background: none; width: 32px; height: 30px; cursor: pointer; font-size: 15px; color: var(--ink-2); }
-  .zoom button + button { border-top: 1px solid var(--line); }
-  .zoom button:hover { background: var(--surface-2); }
-  @media (pointer: coarse) { .zoom button { width: 40px; height: 40px; } }
 </style>

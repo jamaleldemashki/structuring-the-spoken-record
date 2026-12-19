@@ -9,7 +9,7 @@
 {#if typeStyle(type).ring}
   <i class="ellipse ring" style:border-color={typeVar(type)} style:width="{size}px" style:height="{size}px" aria-hidden="true"></i>
 {:else}
-  <i class={typeStyle(type).shape} style:background={typeVar(type)} style:width="{size}px" style:height="{size}px" aria-hidden="true"></i>
+  <i class={typeStyle(type).shape} style:--c={typeVar(type)} style:background={typeVar(type)} style:width="{size}px" style:height="{size}px" aria-hidden="true"></i>
 {/if}
 
 <style>

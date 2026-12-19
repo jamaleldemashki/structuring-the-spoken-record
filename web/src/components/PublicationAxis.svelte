@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatDay } from "../lib/format.ts";
   // The time axis under the graph. Normally it follows panning and zooming: a graph position x is
   // drawn at x * zoom + pan. While only some episodes are shown, the graph no longer spreads over
   // time, so the axis becomes a fixed overview of the whole run instead, to pick other episodes.
@@ -45,8 +46,8 @@
   {#each ticks as t (t.text)}<span class="tick" style:left="{t.left}px">{t.text}</span>{/each}
   {#each marks as m (m.e.id)}
     <button class="mark" class:picked={app.picked.has(m.e.id)} class:out={only && !only.has(m.e.id)} style:left="{m.left}px"
-      style:--w="{markWidth}px" aria-pressed={app.picked.has(m.e.id)} title="{m.e.code}, {m.e.date}: {m.e.title}. Click to {app.picked.has(m.e.id) ? 'remove it from your choice' : 'pick it'}."
-      aria-label="{m.e.code}, published {m.e.date}" onclick={() => app.pickEpisode(m.e.id)}></button>
+      style:--w="{markWidth}px" aria-pressed={app.picked.has(m.e.id)} title="{m.e.code}, {formatDay(m.e.date)}: {m.e.title}. Click to {app.picked.has(m.e.id) ? 'remove it from your choice' : 'pick it'}."
+      aria-label="{m.e.code}, published {formatDay(m.e.date)}" onclick={() => app.pickEpisode(m.e.id)}></button>
   {/each}
 </div>
 
@@ -55,11 +56,11 @@
   .guides { position: absolute; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; }
   .guides i { position: absolute; top: 0; bottom: 34px; width: 1px; background: var(--line); opacity: 0.3; }
   .axis { position: absolute; left: 0; right: 0; bottom: 0; height: 34px; z-index: 3; overflow: hidden;
-    background: color-mix(in srgb, var(--canvas) 92%, transparent); border-top: 1px solid var(--line); border-radius: 0 0 var(--radius) var(--radius); }
+    background: color-mix(in srgb, var(--bg) 92%, transparent); border-top: 1px solid var(--line); border-radius: 0 0 var(--radius) var(--radius); }
   .line { position: absolute; top: 9px; height: 2px; background: var(--ink-3); opacity: 0.45; }
   .tick { position: absolute; top: 16px; padding-left: 4px; font-family: var(--font-data); font-size: 10.5px; color: var(--ink-3); white-space: nowrap; }
   .tick::before { content: ""; position: absolute; left: 0; top: -7px; height: 16px; width: 1px; background: var(--ink-3); opacity: 0.5; }
-  .mark { position: absolute; top: 5px; width: var(--w, 10px); height: 10px; margin-left: calc(var(--w, 10px) / -2); padding: 0; border-radius: 3px; border: 1.5px solid var(--canvas);
+  .mark { position: absolute; top: 5px; width: var(--w, 10px); height: 10px; margin-left: calc(var(--w, 10px) / -2); padding: 0; border-radius: 3px; border: 1.5px solid var(--bg);
     background: var(--episode); cursor: pointer; }
   .mark:hover { transform: scale(1.35); }
   .mark.out { opacity: 0.4; }

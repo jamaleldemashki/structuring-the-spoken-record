@@ -33,11 +33,32 @@ export interface Site {
   lifespan_type: EntityType | null;
   lived_presets: TimePreset[];
   search_placeholder: string;
-  /** Default share of each item's "discussed together" weight that is drawn (0 to 1). */
-  co_discussed_share?: number;
+  /** Detail level the whole map opens at, 0 to 1 in steps of 0.1 (strength.ts): step 0 specific
+   *  named relations, step 1 adds "view on", later steps add "discussed together". */
+  co_discussed_level?: number;
+  /** Detail level a selected item or a new exploration starts at. */
+  co_discussed_item_level?: number;
   /** Headings that group the named relations of a topic, in this order. */
   relation_groups?: string[];
+  /** Which "discussed together" pairs normal exploration may draw (contextual.py, strength.ts
+   *  `qualify`). Older exports lack it: the app then uses the same defaults. */
+  contextual?: ContextualPolicy;
 }
+
+export interface ContextualPolicy {
+  version: string;
+  /** The largest sentence gap that counts as near: 0 one sentence, 1 adjacent sentences too. */
+  near_gap: number;
+  /** From how many shared passages a pair that is never near counts as repeated. */
+  repeated_passages: number;
+  /** Whether the weak pairs are drawn from the start. */
+  include_weak: boolean;
+}
+
+/** What a "discussed together" pair's evidence is in the passages in view (strength.ts, `qualify`):
+ *  named in one sentence, in adjacent ones, in several passages but never near, once and sentences
+ *  apart, or once with no sentence gaps in the data (older exports). */
+export type ContextClass = "close" | "adjacent" | "repeated" | "unknown" | "weak";
 
 export interface Episode {
   id: string;
@@ -86,7 +107,8 @@ export interface Entity {
   type: EntityType;
   aliases: string[];
   qid: string | null;
-  link_status: "not_attempted" | "linked" | "nil" | "ambiguous";
+  /** "withheld": the name is used as an example of something else (role), so its link is not shown. */
+  link_status: "not_attempted" | "linked" | "nil" | "ambiguous" | "withheld";
   mention_count: number;
   episode_ids: string[];
   resolution_status: string;
@@ -97,6 +119,11 @@ export interface Entity {
   image?: CommonsImage;
   /** A general word ("philosopher") rather than a name. It has no edges in the graph. */
   generic?: boolean;
+  /** The podcast uses the name for an example of something else ("a giraffe such as Hiawatha"),
+   *  read from the sentences by a rule (roles.py); not reviewed. */
+  role?: { kind: "example"; noun: string; evidence: string[] };
+  /** Marked for a human look (identity_review.py): why, its place in the review order, and whether the views leave it out. */
+  review?: { reasons: string[]; priority: number; exclude_from_views: boolean };
 }
 
 export interface CommonsImage {
@@ -122,6 +149,14 @@ export interface RelationEdge {
   status: "nli_supported" | "unverified";
   confidence: number;
   evidence: string[];
+  /** Set by the app on a "view on" drawn below step 1 only so that a topic is not alone (strength.ts, `anchors`). */
+  anchor?: boolean;
+  /** Its evidence passages in view, set by the app when it picks the links (filters.ts, `linksInView`). */
+  count?: number;
+  /** What the relation rests on, each part apart (web_export.support). The two scores are model
+   *  outputs, not probabilities, and the app does not show them as such. Older exports lack it. */
+  support?: { passages: number; episodes: number; named_passages: number; contradicted: number;
+    entailment: number | null; reverse_entailment: number | null; proposal: number };
 }
 
 export interface CoEdge {
@@ -132,8 +167,21 @@ export interface CoEdge {
   count: number;
   pmi: number;
   evidence: string[];
+  /** Passages naming both in how many episodes, from the pipeline (supplementary evidence). */
+  episodes?: number;
+  /** Association from the whole archive, from the pipeline (cosine x ln(1 + count)). */
+  score?: number;
   /** Weight from the passages in view, set by the app when it picks the links (strength.ts). */
   weight?: number;
+  /** Per evidence passage, aligned with `evidence`: how many sentences lie between the closest two
+   *  mentions, 0 one sentence, 1 adjacent, 2 further, null when the passage has no sentence
+   *  boundaries (from the pipeline). Missing in older data. */
+  gaps?: (number | null)[];
+  /** The closest of `gaps` in the passages in view, set by the app when it picks the links. */
+  gap?: number;
+  /** The episodes of the passages in view and what kind of evidence they give, set by the app. */
+  episodesInView?: number;
+  evidenceClass?: ContextClass;
 }
 
 export type Edge = RelationEdge | CoEdge;
@@ -152,6 +200,9 @@ export interface Summary {
   entities: number;
   relation_edges: number;
   co_discussed_edges: number;
+  /** Of those, by evidence across the whole archive, and how many normal exploration may draw. */
+  co_discussed_classes?: Record<ContextClass, number>;
+  co_discussed_eligible?: number;
   related_passages: number;
   relation_status: "nli_supported" | "unverified" | "none";
   discovery_method: string | null;

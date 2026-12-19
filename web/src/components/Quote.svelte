@@ -1,7 +1,8 @@
 <script lang="ts">
   import { app } from "../lib/state.svelte.ts";
-  import { formatTime, highlight } from "../lib/format.ts";
+  import { formatDay, highlight } from "../lib/format.ts";
   import { player } from "../lib/player.svelte.ts";
+  import PlayButton from "./PlayButton.svelte";
   import { follower, runs, timedWords, wordAt } from "../lib/follow.ts";
 
   let { passageId, ranges, showSource = true, radius = 120 }: { passageId: string; ranges: { start: number; end: number }[]; showSource?: boolean; radius?: number } = $props();
@@ -43,6 +44,12 @@
 </script>
 
 <div class="quote" bind:this={root}>
+  <!-- Where it was said comes first, quietly, as a source line above a quotation. -->
+  {#if showSource}
+    <button class="source" onclick={() => app.readPassage(passageId)} title="Open the transcript at this place">
+      <span class="code">{episode.code}</span><span class="title">{episode.title}</span>{#if episode.date}<span class="code">{formatDay(episode.date)}</span>{/if}
+    </button>
+  {/if}
   {#if playing}
     <p class="following">{#each runs(passage.text!, marked, words) as r}{#if r.id === MARK}<mark>{#each r.pieces as x}{@render word(x)}{/each}</mark>{:else if r.id}{@const id = r.id}<a class="name" href="#/map?open={id}" onclick={(ev) => follow_(ev, id)}>{#if markedNames.has(id)}<mark>{#each r.pieces as x}{@render word(x)}{/each}</mark>{:else}{#each r.pieces as x}{@render word(x)}{/each}{/if}</a>{:else}{#each r.pieces as x}{@render word(x)}{/each}{/if}{/each}</p>
   {:else if parts.length}
@@ -52,14 +59,12 @@
   {/if}
   <div class="meta">
     {#if episode.audio_url}
-      <button class="play" onclick={() => app.playPassage(passageId)} aria-label={passage.start_s === null ? "Listen" : `Listen from ${formatTime(passage.start_s)}`}>▶{passage.start_s === null ? "" : ` ${formatTime(passage.start_s)}`}</button>
+      <PlayButton id={passageId} start={passage.start_s} />
     {/if}
     {#if cut && !playing}
       <button class="linkish" aria-expanded={full} onclick={() => (full = !full)}>{full ? "Show less" : "Read all of it"}</button>
     {/if}
-    <button class="linkish" onclick={() => app.readPassage(passageId)} title="Open the transcript at this place">
-      {showSource ? `${episode.code}: ${episode.title}` : "In the transcript"}
-    </button>
+    {#if !showSource}<button class="linkish" onclick={() => app.readPassage(passageId)} title="Open the transcript at this place">In the transcript</button>{/if}
   </div>
 </div>
 
@@ -74,8 +79,9 @@
   /* The same as names in the transcript. */
   .name { color: inherit; text-decoration: underline; text-decoration-color: var(--ink-3); text-underline-offset: 3px; }
   .name:hover { background: var(--mark); }
-  .quote { border-top: 1px solid var(--line); padding: 10px 0; }
-  p { font-family: var(--font-read); font-size: 15px; line-height: 1.55; margin: 0 0 6px; }
-  .meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; font-size: 12.5px; color: var(--ink-3); }
+  .quote { border-top: 1px solid var(--line); padding: 12px 0; display: flex; flex-direction: column; gap: 6px; }
+  .source { max-width: 100%; }
+  p { font-family: var(--font-read); font-size: 15.5px; line-height: 1.6; margin: 0; }
+  .meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--ink-3); }
   .meta .linkish { text-align: left; }
 </style>

@@ -1,9 +1,8 @@
 // Search over the archive and the suggestions on the start page. Both only read the
 // exported data, so they work the same for any podcast.
 import { allTypes } from "./entityStyle.ts";
-import { findPath, type PathResult } from "./graph.ts";
 import { lifeRange } from "./format.ts";
-import type { Dataset, Edge, Entity, Episode, Index, Passage, TimePreset } from "./types.ts";
+import type { Dataset, Entity, Episode, Index, Passage, TimePreset } from "./types.ts";
 
 export interface EntityGroup {
   kind: "entities";
@@ -79,33 +78,19 @@ export function mostDiscussed(ds: Dataset, type: string, n: number): Entity[] {
 }
 
 export type Suggestion =
-  | { kind: "connection"; text: string; path: PathResult }
   | { kind: "period"; text: string; preset: TimePreset }
   | { kind: "topic"; text: string; entity: Entity };
 
 /**
  * Example questions for the start page, each worked out from the data so it always has
- * an answer: a chain between two of the most discussed people, the period most of the
- * dated people lived in, and the most discussed idea.
+ * an answer: the period most of the dated people lived in, and the most discussed idea.
+ * (A "How is A connected to B?" question between two of the most discussed people was
+ * removed on 2026-12-05: Jamal's decision. Connections stay one click away in the map.)
  */
-export function suggestions(ds: Dataset, edges: Edge[]): Suggestion[] {
+export function suggestions(ds: Dataset): Suggestion[] {
   const out: Suggestion[] = [];
   const lead = ds.site.lifespan_type;
   if (lead) {
-    const people = mostDiscussed(ds, lead, 8);
-    // Prefer a chain with one step in between: it shows more than a direct link.
-    let best: PathResult | null = null;
-    for (let i = 0; i < people.length && !(best && best.edges.length === 2); i++) {
-      for (let j = i + 1; j < people.length; j++) {
-        const path = findPath(edges, people[i].id, people[j].id);
-        if (path && (!best || Math.abs(path.edges.length - 2) < Math.abs(best.edges.length - 2))) best = path;
-        if (best?.edges.length === 2) break;
-      }
-    }
-    if (best) {
-      const name = (id: string) => ds.entities.find((e) => e.id === id)!.label;
-      out.push({ kind: "connection", text: `How is ${name(best.nodes[0])} connected to ${name(best.nodes.at(-1)!)}?`, path: best });
-    }
     const dated = ds.entities.filter((e) => e.type === lead && e.life);
     const inside = (p: TimePreset) => dated.filter((e) => { const [a, b] = lifeRange(e.life!); return a >= p.start && b <= p.end; }).length;
     const period = [...ds.site.lived_presets].sort((a, b) => inside(b) - inside(a))[0];

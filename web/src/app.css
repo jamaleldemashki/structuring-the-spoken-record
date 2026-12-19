@@ -1,76 +1,148 @@
-/* Colour tokens: cool grey neutrals, one accent, and three hues for the first three entity
-   types of an archive (see lib/entityStyle.ts). The fourth type is a dark neutral and later
-   types are drawn as rings, so the type can be told apart without colour too.
-   The graph has a canvas of its own, a step darker than the panels, so the white details stand
-   in front of it and the map is not one large white glare. The type colours are checked against
-   the canvas: every mark at least 3:1. */
+/* Colour tokens: one identity in two moods. Light is "ink", warm paper and ink blue, for
+   reading. Dark is "starlight", deep indigo where the topics glow, for exploring the map.
+   Three hues for the first three entity types of an archive (see lib/entityStyle.ts). The fourth
+   type is a dark neutral and later types are drawn as rings, so the type can be told apart
+   without colour too. The hues are the ones validated for colour vision; only the surfaces are
+   new. The graph has a canvas of its own, and every type mark keeps at least 3:1 against it
+   (light 3.07 to 4.23, dark 5.4 to 6.0). The brighter dark hues are as far apart for every
+   kind of colour vision as the earlier ones (worst pair 4.0 in OKLab x100 for both) and stand out
+   more from the night. */
 :root {
-  --bg: #f3f5f8;
-  --surface: #ffffff;
-  --canvas: #f6f8fb;
-  --surface-2: #eaeef4;
-  --ink: #161c27;
-  --ink-2: #485164;
-  --ink-3: #5f6879;
-  --line: #d8dee8;
-  --accent: #27324f;
+  --bg: #f5f0e6;
+  --surface: #fffdf8;
+  --canvas: #fcfaf5;
+  --canvas-edge: #f6f1e6;
+  --surface-2: #eee7da;
+  --glass: rgba(255, 253, 248, 0.82);
+  --ink: #1c2133;
+  --ink-2: #474d63;
+  --ink-3: #5f6475;
+  --line: #e2d9c8;
+  --accent: #22305a;
   --accent-ink: #ffffff;
-  --mark: #fde9a8;
+  --mark: #f8e2a0;
   --hue-1: #2a78d6;
+  /* The call to take part in the evaluation (the Feedback button and its reminder): the map's blue,
+     deepened for text. --call-ink on --call-soft is 7.2:1 on paper and 9.6:1 in the dark (measured). */
+  --call: #1f66c1; --call-on: #ffffff; --call-ink: #154a94; --call-soft: color-mix(in srgb, #2a78d6 13%, var(--surface));
+  /* Eight categorical colours for the analytical views (regions, chosen concepts), in fixed order. */
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2; --s8: #ec4647; --bridge: #6b4f2a;
   --hue-2: #eb6834;
   --hue-3: #17a06f;
   --neutral-1: #3a4256;
   --neutral-2: #848c9d;
   --neutral-3: #b9c0cc;
   --edge-relation: #27324f;
-  --edge-co: #b3bccb;
+  --edge-co: #c6bfb0;
   --episode: #6a4fb3;
-  --edge-episode: #c9bfe3;
-  --shadow: 0 10px 30px rgba(15, 20, 30, 0.14);
+  --edge-episode: #d6cce6;
+  /* How strongly topics glow. Paper only shows it around what is pointed at. */
+  --glow: 0.22;
+  --shadow: 0 14px 40px rgba(60, 40, 10, 0.13);
+  --shadow-s: 0 3px 12px rgba(60, 40, 10, 0.09);
   --font-ui: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
   --font-read: "Source Serif 4", Georgia, "Times New Roman", serif;
   --font-data: "IBM Plex Mono", ui-monospace, Menlo, monospace;
-  --radius: 10px;
+  /* Motion: quick and physical for controls, slower for the camera and the page. The same values
+     are in src/lib/motion.ts for transitions run from script. */
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+  --quick: 200ms;
+  --base: 350ms;
+  --slow: 600ms;
+  /* Corners: controls, cards, surfaces that float over the page. */
+  --radius-s: 10px; --radius: 14px; --radius-l: 18px;
   --audio-h: 58px;
   --tabs-h: 0px;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #0f131a; --surface: #171c25; --canvas: #171c25; --surface-2: #202734; --ink: #e8ecf3; --ink-2: #b2bacb; --ink-3: #8a93a6;
-    --line: #2b3342; --accent: #c9d3ee; --accent-ink: #11151d; --mark: #5a4a12;
-    --hue-1: #3987e5; --hue-2: #d95926; --hue-3: #199e70; --neutral-1: #c3cadb; --neutral-2: #8a93a6; --neutral-3: #5d6577;
-    --edge-relation: #c9d3ee; --edge-co: #475063; --episode: #a48ae0; --edge-episode: #4a4068; --shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+    --bg: #090d1b; --surface: #121a31; --canvas: #141c3a; --canvas-edge: #080c1a; --surface-2: #1a2340; --glass: rgba(16, 22, 44, 0.78);
+    --ink: #eaedf8; --ink-2: #b3bad2; --ink-3: #8a91ad; --line: #243051; --accent: #c9d3ee; --accent-ink: #0d1226; --mark: #5a4a12;
+    --hue-1: #4a95f0; --hue-2: #f0703c; --hue-3: #22b07e; --neutral-1: #c3cadb; --neutral-2: #8a93a6; --neutral-3: #5d6577;
+    --edge-relation: #c9d3ee; --edge-co: #36406a; --episode: #a48ae0; --edge-episode: #3d3566; --glow: 0.75; --call: #5aa2f5; --call-on: #071226; --call-ink: #d3e5ff; --call-soft: color-mix(in srgb, #4a95f0 22%, var(--surface));
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #eb6263; --bridge: #f3e6cf;
+    --shadow: 0 18px 50px rgba(0, 0, 0, 0.5); --shadow-s: 0 3px 12px rgba(0, 0, 0, 0.35);
     color-scheme: dark;
   }
 }
 :root[data-theme="dark"] {
-  --bg: #0f131a; --surface: #171c25; --canvas: #171c25; --surface-2: #202734; --ink: #e8ecf3; --ink-2: #b2bacb; --ink-3: #8a93a6;
-  --line: #2b3342; --accent: #c9d3ee; --accent-ink: #11151d; --mark: #5a4a12;
-  --hue-1: #3987e5; --hue-2: #d95926; --hue-3: #199e70; --neutral-1: #c3cadb; --neutral-2: #8a93a6; --neutral-3: #5d6577;
-  --edge-relation: #c9d3ee; --edge-co: #475063; --episode: #a48ae0; --edge-episode: #4a4068; --shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  --bg: #090d1b; --surface: #121a31; --canvas: #141c3a; --canvas-edge: #080c1a; --surface-2: #1a2340; --glass: rgba(16, 22, 44, 0.78);
+  --ink: #eaedf8; --ink-2: #b3bad2; --ink-3: #8a91ad; --line: #243051; --accent: #c9d3ee; --accent-ink: #0d1226; --mark: #5a4a12;
+  --hue-1: #4a95f0; --hue-2: #f0703c; --hue-3: #22b07e; --neutral-1: #c3cadb; --neutral-2: #8a93a6; --neutral-3: #5d6577;
+  --edge-relation: #c9d3ee; --edge-co: #36406a; --episode: #a48ae0; --edge-episode: #3d3566; --glow: 0.75; --call: #5aa2f5; --call-on: #071226; --call-ink: #d3e5ff; --call-soft: color-mix(in srgb, #4a95f0 22%, var(--surface));
+  --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #eb6263; --bridge: #f3e6cf;
+  --shadow: 0 18px 50px rgba(0, 0, 0, 0.5); --shadow-s: 0 3px 12px rgba(0, 0, 0, 0.35);
   color-scheme: dark;
 }
 
 *, *::before, *::after { box-sizing: border-box; }
 html, body, #app { height: 100%; margin: 0; }
-body { background: var(--bg); color: var(--ink); font-family: var(--font-ui); font-size: 14px; line-height: 1.45; }
+body { background: var(--bg); color: var(--ink); font-family: var(--font-ui); font-size: 14px; line-height: 1.45; transition: background-color var(--slow) var(--ease), color var(--slow) var(--ease); }
 button, input, select { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--hue-1); outline-offset: 2px; }
 [hidden] { display: none !important; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 
+/* Things that enter one after another: .rise with --i, its place in the sequence. */
+.rise { animation: rise 0.6s var(--ease) both; animation-delay: calc(var(--i, 0) * 60ms); }
+@keyframes rise { from { opacity: 0; transform: translateY(12px); } }
+@keyframes fade { from { opacity: 0; } }
+/* The home page leaving for the map: its blocks fade in the order they came, 20 ms apart, while the
+   page as a whole comes a little towards the viewer (App.svelte). */
+.departing .rise { animation: depart 0.3s cubic-bezier(0.3, 0, 0.6, 1) both; animation-delay: calc(var(--i, 0) * 20ms); }
+@keyframes depart { to { opacity: 0; } }
+/* A surface that lets what is behind it show through, for things floating over the map. */
+.glass { background: var(--glass); backdrop-filter: blur(14px) saturate(1.2); -webkit-backdrop-filter: blur(14px) saturate(1.2); }
+/* A field to type in, with the same focus ring as the search field. */
+.text-field { height: 34px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--glass); color: var(--ink); font: inherit; font-size: 13px; outline: none;
+  transition: border-color var(--quick), box-shadow var(--slow) var(--ease); }
+.text-field:focus { border-color: color-mix(in srgb, var(--hue-1) 55%, transparent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--hue-1) 14%, transparent); }
+
+/* A light that travels around a button, to draw the eye to the few actions that matter most (the
+   Feedback button, the way into the map). Put class "lit" on the button and, as its last child,
+   <span class="halo" aria-hidden="true"><span></span></span>. The ring is the button's only edge:
+   its own border is hidden, and the ring carries a faint track all the way round with the bright arc
+   on top (::before). The glow (.halo) is a blurred copy of the same ring, so it has no box and no
+   corners of its own. --lit-r is the button's corner radius, so ring and glow follow it exactly.
+   The arc is declared on the animated parts themselves: a custom property holding var(--shine) is
+   resolved where it is declared, so declared on the button it would freeze. For reduced motion the
+   ring stands still. */
+@property --shine { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
+.lit { position: relative; border-color: transparent !important; }
+.lit::before, .lit > .halo > span { content: ""; position: absolute; inset: -1px; border-radius: calc(var(--lit-r, 10px) + 1px); pointer-events: none; padding: 1.5px;
+  --arc: conic-gradient(from var(--shine), transparent 0deg 220deg, color-mix(in srgb, var(--hue-1) 30%, transparent) 280deg,
+    var(--hue-1) 325deg, #fff 342deg, var(--hue-1) 352deg, transparent 360deg);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); mask-composite: exclude; }
+.lit::before { background: var(--arc), linear-gradient(var(--line), var(--line)); animation: shine 3.4s linear infinite; }
+.lit:hover::before { background: var(--arc), linear-gradient(var(--ink-3), var(--ink-3)); }
+.lit > .halo { position: absolute; inset: 0; border-radius: var(--lit-r, 10px); pointer-events: none; filter: blur(4px); opacity: 0.85; transition: opacity var(--slow) var(--ease); }
+.lit > .halo > span { padding: 2px; background: var(--arc); animation: shine 3.4s linear infinite; }
+/* At rest (an open panel, a page that has stepped back): a plain ring, no light. */
+.lit.at-rest::before { background: linear-gradient(var(--ink-2), var(--ink-2)); }
+.lit.at-rest > .halo { opacity: 0; }
+.lit.at-rest > .halo > span, .lit.at-rest::before { animation-play-state: paused; }
+@keyframes shine { to { --shine: 360deg; } }
+@media (prefers-reduced-motion: reduce) {
+  .lit::before { animation: none; background: color-mix(in srgb, var(--hue-1) 70%, transparent); }
+  .lit > .halo { display: none; }
+}
+
 /* Shared building blocks. There is one kind of button in three strengths (.btn, .btn.ghost and
-   .btn.quiet), and one kind of chip, which is either a switch or a topic. */
+   .btn.quiet), and the chip is a switch. A name of a topic is a .topic, set like text (below). */
 .note { font-size: 12.5px; color: var(--ink-3); }
 .empty { color: var(--ink-3); font-size: 13px; }
 .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; display: inline-block; }
 .dot.hollow { background: none !important; border: 1.5px solid var(--ink-3); }
 .eyebrow { font-size: 11px; letter-spacing: 0.07em; text-transform: uppercase; font-weight: 600; color: var(--ink-2); display: inline-flex; gap: 6px; align-items: center; }
 .section-title { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--ink-3); margin: 18px 0 8px; font-weight: 600; }
-.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 30px; padding: 4px 12px; border-radius: 7px; border: 1px solid var(--accent);
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 30px; padding: 4px 12px; border-radius: var(--radius-s); border: 1px solid var(--accent);
   background: var(--accent); color: var(--accent-ink); font-size: 13px; font-weight: 500; cursor: pointer; white-space: nowrap; }
+.btn { transition: transform var(--quick) var(--spring), filter var(--quick), background-color var(--quick), border-color var(--quick); }
 .btn:hover { filter: brightness(1.12); }
+.btn:active { transform: scale(0.97); }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; filter: none; }
 .btn.ghost { background: var(--surface); color: var(--ink); border-color: var(--line); }
 .btn.ghost:hover { border-color: var(--ink-3); filter: none; }
@@ -78,28 +150,162 @@ button, input, select { font: inherit; color: inherit; }
 .btn.quiet { background: none; border-color: transparent; color: var(--ink-2); padding-inline: 8px; }
 .btn.quiet:hover { background: var(--surface-2); color: var(--ink); filter: none; }
 .btn.icon { padding-inline: 7px; }
-.chip, .echip { border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 3px 11px; min-height: 26px; font-size: 12.5px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; color: var(--ink); }
-.chip:hover, .echip:hover { border-color: var(--ink-3); }
+.chip { border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 3px 11px; min-height: 26px; font-size: 12.5px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; color: var(--ink); }
+.chip { transition: transform var(--quick) var(--spring), border-color var(--quick), background-color var(--quick); }
+.chip:hover { border-color: var(--ink-3); transform: translateY(-1px); }
 /* Switched on: tinted, not filled, so the mark of a type stays visible on it. */
-.chip[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 16%, var(--surface)); border-color: var(--accent); font-weight: 500; }
+.chip[aria-pressed="true"] { background: color-mix(in srgb, var(--ink) 9%, var(--surface)); border-color: transparent; font-weight: 500; }
+.chip[aria-pressed="false"] { color: var(--ink-2); }
+/* Every slider alike: a thin line and a small handle in ink, a minor control drawn as one. Sliders
+   with a track of their own (the two-handled range of the filters) draw over this. */
+input[type="range"] { appearance: none; -webkit-appearance: none; height: 18px; background: none; cursor: pointer; accent-color: var(--accent); }
+input[type="range"]::-webkit-slider-runnable-track { height: 2px; background: color-mix(in srgb, var(--ink) 18%, transparent); border-radius: 2px; }
+input[type="range"]::-moz-range-track { height: 2px; background: color-mix(in srgb, var(--ink) 18%, transparent); border-radius: 2px; }
+input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; margin-top: -6px; border-radius: 50%; background: var(--surface); border: 1.5px solid var(--ink); box-shadow: var(--shadow-s); }
+input[type="range"]::-moz-range-thumb { width: 12px; height: 12px; border-radius: 50%; background: var(--surface); border: 1.5px solid var(--ink); }
 .chips { display: inline-flex; flex-wrap: wrap; gap: 5px; }
-.seg { display: inline-flex; background: var(--surface-2); border-radius: 8px; padding: 2px; }
-.seg button { border: 0; background: none; padding: 4px 10px; min-height: 26px; border-radius: 6px; cursor: pointer; font-size: 12.5px; color: var(--ink-2); white-space: nowrap; }
-.seg button:hover { color: var(--ink); }
-.seg button[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgba(15, 20, 30, 0.12); }
+.seg { display: inline-flex; background: color-mix(in srgb, var(--ink) 5%, transparent); border-radius: 12px; padding: 2px; gap: 2px; }
+.seg button { border: 0; background: none; padding: 4px 10px; min-height: 26px; border-radius: var(--radius-s); cursor: pointer; font-size: 12.5px; color: var(--ink-2); white-space: nowrap;
+  transition: background-color var(--quick), color var(--quick); }
+.seg button:hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 6%, transparent); }
+.seg button[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: var(--shadow-s); }
 .seg button:disabled { opacity: 0.45; cursor: not-allowed; }
-.card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
-.play { border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 2px 10px; min-height: 26px; font-family: var(--font-data); font-size: 12px; cursor: pointer; white-space: nowrap; color: var(--ink); }
-.play:hover { border-color: var(--ink-3); }
-.close { flex: none; display: grid; place-items: center; border: 0; background: none; width: 28px; height: 28px; border-radius: 6px; cursor: pointer; color: var(--ink-3); font-size: 18px; line-height: 1; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); transition: border-color var(--quick), box-shadow var(--slow) var(--ease), transform var(--slow) var(--ease); }
+.play { display: inline-flex; align-items: center; gap: 6px; border: 0; background: color-mix(in srgb, var(--ink) 5%, transparent); border-radius: 999px; padding: 2px 10px 2px 8px; min-height: 26px;
+  font-family: var(--font-data); font-size: 12px; cursor: pointer; white-space: nowrap; color: var(--ink); font-variant-numeric: tabular-nums; transition: background-color var(--quick), color var(--quick); }
+.play::before { content: ""; width: 0; height: 0; border-style: solid; border-width: 4.5px 0 4.5px 7px; border-color: transparent transparent transparent currentColor; }
+.play:hover { background: var(--accent); color: var(--accent-ink); }
+/* Playing (PlayButton.svelte): the triangle gives way to four level bars that move at different
+   speeds, as in Apple Podcasts, on the accent colour. Pointed at, the two middle bars stand still as
+   a pause sign. For reduced motion the bars stand still at different heights. */
+.play.on { background: var(--accent); color: var(--accent-ink); }
+/* The large one starts a whole episode: filled as the page's main action, accent when pointed at or
+   playing, like every other play button. */
+.play.big { min-height: 36px; padding: 4px 18px 4px 15px; gap: 9px; font-family: var(--font-ui); font-size: 14px; font-weight: 600; background: var(--ink); color: var(--bg); }
+.play.big::before { border-width: 5.5px 0 5.5px 9px; }
+.play.big:hover, .play.big.on { background: var(--accent); color: var(--accent-ink); }
+.play.big .eq { width: 13px; height: 12px; }
+.play.big.on:hover .eq { width: 11px; }
+.play.on::before { display: none; }
+.play .eq { display: inline-flex; align-items: flex-end; gap: 1.5px; width: 11px; height: 10px; flex: none; }
+.play .eq i { flex: 1; height: 100%; border-radius: 1px; background: currentColor; transform-origin: 50% 100%; animation: eq 0.9s ease-in-out infinite alternate; }
+.play .eq i:nth-child(1) { animation-duration: 0.82s; animation-delay: -0.3s; }
+.play .eq i:nth-child(2) { animation-duration: 1.08s; animation-delay: -0.6s; }
+.play .eq i:nth-child(3) { animation-duration: 0.7s; animation-delay: -0.1s; }
+.play .eq i:nth-child(4) { animation-duration: 0.96s; animation-delay: -0.45s; }
+@keyframes eq { from { transform: scaleY(0.22); } to { transform: scaleY(1); } }
+.play.on:hover .eq { gap: 3px; width: 9px; }
+.play.on:hover .eq i { animation: none; transform: none; }
+.play.on:hover .eq i:nth-child(1), .play.on:hover .eq i:nth-child(4) { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  .play .eq i { animation: none; }
+  .play .eq i:nth-child(1) { transform: scaleY(0.5); } .play .eq i:nth-child(2) { transform: scaleY(0.9); }
+  .play .eq i:nth-child(3) { transform: scaleY(0.6); } .play .eq i:nth-child(4) { transform: scaleY(0.8); }
+}
+.close { flex: none; display: grid; place-items: center; border: 0; background: none; width: 28px; height: 28px; border-radius: var(--radius-s); cursor: pointer; color: var(--ink-3); font-size: 18px; line-height: 1; }
 .close:hover { background: var(--surface-2); color: var(--ink); }
 .linkish { border: 0; background: none; padding: 0; cursor: pointer; color: var(--ink-2); font-size: 12.5px; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
 .linkish:hover { color: var(--ink); text-decoration-color: currentColor; }
 .serif { font-family: var(--font-read); }
+
+/* The reading pages (results, episodes, timeline) speak in three voices (notes/DESIGN_REFINEMENT.md):
+   the serif for titles and what was said, the sans for the interface, the mono for codes, times and
+   counts. A section heading is the serif at a modest size with its count beside it in the sans;
+   the uppercase .section-title stays for panels and the home page. */
+.heading { font-family: var(--font-read); font-size: 19px; font-weight: 600; letter-spacing: -0.005em; line-height: 1.25; color: var(--ink); margin: 0 0 10px;
+  display: flex; align-items: baseline; gap: 10px; }
+.heading .n { font-family: var(--font-ui); font-size: 13px; font-weight: 400; color: var(--ink-3); letter-spacing: 0; font-variant-numeric: tabular-nums; }
+/* Where something comes from: an episode code and title, a date. Set above what it introduces. */
+.source { display: flex; align-items: baseline; gap: 8px; min-width: 0; border: 0; background: none; padding: 0; font: inherit; font-size: 12.5px; color: var(--ink-3); cursor: pointer; text-align: left; }
+.source .code { font-family: var(--font-data); font-size: 11.5px; letter-spacing: 0.01em; white-space: nowrap; }
+.source .title { color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+button.source:hover .title { color: var(--ink); text-decoration: underline; text-decoration-color: var(--ink-3); text-underline-offset: 3px; }
+/* A name of a person, idea or work: its mark and its name, set like text. Pills are for switches. */
+.topic { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; padding: 3px 6px; margin-inline: -6px 0; border-radius: 6px; font: inherit; font-size: 13.5px; color: var(--ink); cursor: pointer; white-space: nowrap;
+  transition: background-color var(--quick); }
+.topic:hover { background: color-mix(in srgb, var(--ink) 6%, transparent); }
+.topic small { font-family: var(--font-data); font-size: 11px; color: var(--ink-3); }
+.topic.meaning { color: var(--ink-2); font-style: italic; }
+.topics { display: flex; flex-wrap: wrap; gap: 2px 14px; padding-left: 6px; }
 mark { background: var(--mark); color: inherit; padding: 0 2px; border-radius: 2px; }
-select { border: 1px solid var(--line); background: var(--surface); border-radius: 6px; padding: 4px 6px; font-size: 12.5px; }
+/* A list to choose from looks like the fields to type in: the same height, corner and hairline, with a
+   drawn chevron instead of the system's. */
+select { appearance: none; -webkit-appearance: none; height: 32px; border: 1px solid var(--line); border-radius: var(--radius-s); padding: 0 30px 0 11px; font-size: 13px; color: var(--ink); cursor: pointer;
+  background: var(--glass) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23777b8a' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 11px center;
+  transition: border-color var(--quick); }
+select:hover { border-color: var(--ink-3); }
+select:focus-visible { outline: none; border-color: color-mix(in srgb, var(--hue-1) 55%, transparent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--hue-1) 14%, transparent); }
 /* A finger needs more room than a pointer. */
 @media (pointer: coarse) {
-  .btn, .seg button, .chip, .echip, .play { min-height: 38px; }
+  .btn, .seg button, .chip, .topic, .play { min-height: 38px; }
   .close { width: 38px; height: 38px; }
+}
+
+/* The analytical views (components/discover/). The layout and its values come from the discovery
+   prototype (notes/prototypes/discovery_template.html, "one system for every view"): a bar of
+   controls, the picture on a soft stage, a glass side panel with the evidence, and a grip between
+   them that resizes or folds the panel. The prototype's dark values differ slightly from the map's,
+   so they apply on these pages only. */
+.discover { --soft: rgba(28, 33, 51, 0.06); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .discover { --surface: #121a36; --glass: rgba(18, 26, 54, 0.78); --ink-3: #8f96b3; --line: rgba(170, 185, 235, 0.16); --soft: rgba(234, 237, 248, 0.06); } }
+:root[data-theme="dark"] .discover { --surface: #121a36; --glass: rgba(18, 26, 54, 0.78); --ink-3: #8f96b3; --line: rgba(170, 185, 235, 0.16); --soft: rgba(234, 237, 248, 0.06); }
+@keyframes lens-slide { from { opacity: 0; transform: translateX(30px); } }
+/* The toolbar of a view (ViewHead.svelte): its title, then its controls as one composition. Every control
+   is 32 px and none has a frame: a mode is a segmented switch, a filter a quiet field that names itself
+   ("Period  All of history"), a choice of person or idea a field with the dot of its colour. Related
+   controls stand 8 px apart, groups 14. */
+.lens-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 0 2px; min-height: 34px; flex: none; font-size: 13px; color: var(--ink-2); }
+.lens-bar .grow { flex: 1; }
+.lens-bar .group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.discover .seg { background: color-mix(in srgb, var(--ink) 6%, transparent); border-radius: 10px; }
+.discover .seg button { padding: 0 11px; min-height: 28px; font-weight: 500; font-size: 13px; border-radius: 8px; }
+.field { display: inline-flex; align-items: center; gap: 2px; height: 32px; padding-left: 11px; border-radius: 10px; white-space: nowrap; font-size: 13px; color: var(--ink-3);
+  background: color-mix(in srgb, var(--ink) 5%, transparent); transition: background-color var(--quick); }
+.field:hover { background: color-mix(in srgb, var(--ink) 8%, transparent); }
+.field:has(:focus-visible) { box-shadow: 0 0 0 2px color-mix(in srgb, var(--hue-1) 55%, transparent); }
+.field select { height: 32px; border: 0; background-color: transparent; padding: 0 28px 0 5px; font-weight: 500; color: var(--ink); field-sizing: content; max-width: 220px; text-overflow: ellipsis; }
+.field select:focus-visible { box-shadow: none; }
+.field .sep { color: var(--ink-3); padding: 0 2px; }
+/* A switch that is on or off, set like the map's filter switches. */
+.toggle { display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 11px; border: 0; border-radius: 10px; font: inherit; font-size: 13px; color: var(--ink-3); cursor: pointer;
+  background: none; box-shadow: inset 0 0 0 1px var(--line); transition: background-color var(--quick), color var(--quick); }
+.toggle:hover { color: var(--ink); }
+.toggle[aria-pressed="true"] { color: var(--ink); background: color-mix(in srgb, var(--ink) 9%, transparent); box-shadow: none; }
+.toggle i { width: 7px; height: 7px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px currentColor; }
+.toggle[aria-pressed="true"] i { background: var(--hue-1); box-shadow: none; }
+/* Under the picture, as a figure's caption: how to read it, then what it counts. Small, in the
+   page's quiet ink, the numbers in mono. */
+.lens-caption { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; margin: 0 6px; min-height: 22px; flex: none; font-size: 12px; color: var(--ink-3); }
+.lens-caption > span { display: inline-flex; align-items: center; gap: 7px; }
+.lens-caption b { font-family: var(--font-data); font-weight: 400; font-size: 12.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.lens-caption .key { color: var(--ink-2); }
+.lens-caption .figs { display: inline-flex; flex-wrap: wrap; gap: 4px 16px; }
+.lens-caption .figs::before { content: ""; width: 1px; height: 12px; background: var(--line); margin-right: 2px; align-self: center; }
+.lens-caption .figs:first-child::before { display: none; }
+.lens-body { display: grid; grid-template-columns: minmax(0, 1fr) 12px var(--side-w, clamp(320px, 24vw, 500px)); gap: 0; min-height: 0; flex: 1; }
+.lens-body.closed { grid-template-columns: minmax(0, 1fr) 12px 0 !important; }
+.lens-body.closed > .lens-side { display: none; }
+.lens-body.wide, .lens-body.empty { grid-template-columns: minmax(0, 1fr) !important; }
+.lens-body.empty > .lens-side, .lens-body.empty > .grip { display: none; }
+/* The views of Discover are maps too, on the same ground as the map and the home page. */
+.lens-stage { position: relative; min-width: 0; min-height: 0; border: 1px solid var(--line); border-radius: 18px; background: var(--bg); overflow: hidden; }
+.lens-side { min-width: 0; min-height: 0; overflow: auto; border: 1px solid var(--line); border-radius: 18px; padding: 16px 18px;
+  background: var(--glass); backdrop-filter: blur(16px) saturate(1.2); -webkit-backdrop-filter: blur(16px) saturate(1.2); box-shadow: var(--shadow); animation: lens-slide 0.5s var(--ease) both; }
+.lens-side h2 { font-family: var(--font-read); font-size: 22px; margin: 0 0 2px; font-weight: 600; text-wrap: balance; }
+.lens-side h3 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--ink-3); margin: 18px 0 8px; font-weight: 600; }
+.lens-side .sub { color: var(--ink-3); font-size: 12.5px; }
+.lens-side .empty { color: var(--ink-3); font-size: 12.5px; }
+.lens-row { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: none; padding: 6px 8px; border-radius: 10px; cursor: pointer; color: var(--ink); font: inherit; text-align: left; }
+.lens-row:hover, .lens-row.on { background: var(--soft); }
+.lens-row small { margin-left: auto; color: var(--ink-3); font-family: var(--font-data); font-size: 11.5px; white-space: nowrap; }
+.lens-key { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: var(--ink-2); white-space: nowrap; }
+.lens-key svg { flex: none; }
+.lens-key input[type=range] { accent-color: var(--hue-1); width: 120px; }
+.lens-svg { display: block; width: 100%; height: 100%; user-select: none; }
+.lens-svg text { font-family: var(--font-ui); fill: var(--ink-2); }
+.lens-num { font-family: var(--font-data); font-variant-numeric: tabular-nums; }
+@media (max-width: 900px) {
+  /* On a phone the page scrolls: the body takes the height of the picture and its panel, so the caption follows them. */
+  .lens-body, .lens-body.closed { grid-template-columns: minmax(0, 1fr) !important; grid-template-rows: minmax(420px, 1fr) auto; gap: 14px; flex: none; }
+  .lens-body.closed > .lens-side { display: block; }
 }

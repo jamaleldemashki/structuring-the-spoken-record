@@ -9,7 +9,7 @@
   import { app } from "../lib/state.svelte.ts";
   import { typeStyle } from "../lib/entityStyle.ts";
   import { pairKey } from "../lib/scene.ts";
-  import { stepOf } from "../lib/strength.ts";
+  import { SHARE_STEP, stepOf } from "../lib/strength.ts";
   import StepSlider from "./StepSlider.svelte";
   import TypeMark from "./TypeMark.svelte";
 
@@ -31,11 +31,16 @@
   const pairNow = $derived(pair ? app.pairShare(pairKey(pair.a, pair.b)) : null);
   const name = (id: string) => app.idx!.entity.get(id)?.label ?? id;
   const root = $derived(app.exploring ? app.steps[0]?.id ?? null : null);
-  // What the slider shows, said in words. The percentage is only named when it is exact: a topic that
-  // has no share of its own shows what the calm map chose for it, which need not be its strongest.
-  function strongest(share: number): string {
-    if (share === 0) return "None drawn";
-    return share > 0 && Math.abs(share * 100 - stepOf(share)) < 0.01 ? `Strongest ${stepOf(share)}%` : "Strongest first";
+  // What the slider shows, said in words; the count beside it is exact. A topic's slider has tiers:
+  // step 0 its specific named relations, step 1 adds its views, later steps add what is discussed
+  // with it. Shared topics and an episode's items have no tiers. A level is not a percentage.
+  function strongest(level: number, tiers = false): string {
+    if (level < 0) return "Only itself";
+    const step = stepOf(level);
+    if (Math.abs(level * 100 - step) >= 0.01) return "Strongest first";
+    if (step === 0) return tiers ? "Specific relations" : "None drawn";
+    if (tiers && step === SHARE_STEP) return "Relations and views";
+    return `Detail ${step / SHARE_STEP}`;
   }
 
   /** How long it stays open after the pointer has left, so a small slip does not close it. */
@@ -103,7 +108,7 @@
         <span class="what"><b>{name(pair.a)} and {name(pair.b)}</b></span>
         {#if pairNow.total}
           <div class="amount" title="Draws the strongest of what both are connected to: discussed most with both of them. Select one of the two for what only it has.">
-            <StepSlider value={pairNow.share * 100} label="Percent of their shared topics to draw" oninput={(p) => app.setShare(key, p / 100)} />
+            <StepSlider value={pairNow.share * 100} label="Detail: how many of their shared topics to draw" valuetext="{pairNow.shown} of {pairNow.total} shared topics" oninput={(p) => app.setShare(key, p / 100)} />
             <span class="reading"><b>{strongest(pairNow.share)}</b><span class="count">{pairNow.shown} of {pairNow.total} shared topics</span></span>
           </div>
           {#if pairNow.changed}<button class="btn quiet" onclick={() => app.setShare(key, null)}>Reset</button>{/if}
@@ -117,9 +122,9 @@
           {#if entity}<span class="sr">{typeStyle(entity.type).label}</span>{/if}
         </span>
         {#if target && now && hasSlider}
-          <div class="amount" title="Draws the strongest of its {noun}: named relations first, then what is discussed together most. Only this one changes.">
-            <StepSlider value={now.share * 100} label="Percent of its {noun} to draw" oninput={(p) => app.setShare(target, p / 100)} />
-            <span class="reading"><b>{strongest(now.own ? now.share : -1)}</b><span class="count">{now.shown} of {now.total} {noun}</span></span>
+          <div class="amount" title={entity ? "Step 0 draws its specific named relations (influenced by, criticized, authored...). Step 1 adds its views: who spoke about it, or what it spoke about. Each later step adds more of what is discussed with it most specifically, and more for a topic with many. Only this one changes." : "Each step adds more of what it names, strongest first. Only this one changes."}>
+            <StepSlider value={Math.max(0, now.share) * 100} label="Detail: how many of its {noun} to draw" valuetext="{now.shown} of {now.total} {noun}" oninput={(p) => app.setShare(target, p / 100)} />
+            <span class="reading"><b>{strongest(now.share, !!entity)}</b><span class="count">{now.shown} of {now.total} {noun}</span></span>
           </div>
           {#if now.changed}<button class="btn quiet" onclick={() => app.setShare(target, null)}>Reset</button>{/if}
         {/if}
@@ -130,14 +135,14 @@
             {:else if !inPicture}
               <button class="btn" title="Adds it to what is on screen, with the chain that links it" onclick={() => app.addToScene(id!, 0)}>Add to the map</button>
             {/if}
-            {#if root && root !== id}<button class="btn ghost" title="What {name(root)} and {entity.label} are both connected to" onclick={() => app.exploreTogether(root!, id!)}>Shared with {name(root)}</button>{/if}
-            <button class="btn ghost" onclick={() => { app.connectFrom = id; app.ui.connectOpen = true; }}>Find a connection</button>
+            {#if root && root !== id}<button class="btn quiet" title="What {name(root)} and {entity.label} are both connected to" onclick={() => app.exploreTogether(root!, id!)}>Shared with {name(root)}</button>{/if}
+            <button class="btn quiet" onclick={() => { app.connectFrom = id; app.ui.connectOpen = true; }}>Find a connection</button>
             {#if growing && !isRoot}<button class="btn quiet" title="Leave what is on screen and start again from this topic" onclick={() => app.openEntity(id!)}>Start new here</button>{/if}
             {#if app.exploring && inPicture && !isRoot}<button class="btn quiet" onclick={() => app.hide(id!)}>Hide</button>{/if}
           {:else if episode}
             <button class="btn" onclick={() => app.readEpisode(id!)}>Read the transcript</button>
-            {#if alone}<button class="btn ghost" onclick={() => app.showAllEpisodes()}>Show all episodes</button>
-            {:else}<button class="btn ghost" onclick={() => app.showOnly([id!])}>Show only this</button>{/if}
+            {#if alone}<button class="btn quiet" onclick={() => app.showAllEpisodes()}>Show all episodes</button>
+            {:else}<button class="btn quiet" onclick={() => app.showOnly([id!])}>Show only this</button>{/if}
             <button class="btn quiet" aria-pressed={app.picked.has(id!)} onclick={() => app.pickEpisode(id!)}>{app.picked.has(id!) ? "Picked" : "Pick to compare"}</button>
           {/if}
         </span>

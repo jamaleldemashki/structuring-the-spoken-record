@@ -23,6 +23,9 @@
   const hasLifespans = $derived(ds.summary.lifespans === "enriched");
   const dated = $derived(site.lifespan_type ? typeStyle(site.lifespan_type) : null);
   const series = $derived(allSeries(ds));
+  // Only data with sentence gaps can tell a weak pair (strength.ts, `qualify`); older exports have none.
+  const canBeWeak = $derived(ds.edges.some((ed) => ed.kind === "co_discussed" && !!ed.gaps));
+  const weakInArchive = $derived(ds.summary.co_discussed_classes?.weak ?? null);
 
   // The two handles of the publication window. They show where they are while dragging, and the
   // filter applies when they are let go, since every change redraws the whole graph.
@@ -46,9 +49,10 @@
     return next;
   }
   let forcesOpen = $state(false);
+  import { slide } from "../lib/motion.ts";
 </script>
 
-<section id="filters" class="card filters" aria-label="Filters">
+<section id="filters" class="card filters" aria-label="Filters" transition:slide={{ from: "start" }}>
   <header>
     <strong>Filters</strong>
     <button class="btn quiet" onclick={() => app.resetFilters()}>Reset</button>
@@ -67,6 +71,14 @@
       {/each}
     </div>
   </div>
+
+  {#if canBeWeak}
+    <div class="group">
+      <h3>Discussed together</h3>
+      <label class="line check"><input type="checkbox" checked={f.weak} onchange={(e) => app.setFilters({ weak: e.currentTarget.checked })} />Include weak associations</label>
+      <p class="note small">Pairs named together in only one passage, several sentences apart{weakInArchive !== null ? ` (${weakInArchive.toLocaleString("en")} in the whole archive)` : ""}. They are left out unless asked for: such a pair is often incidental. Pairs named in the same or the next sentence, or in several passages, are always included. Being named together never says how two topics are related.</p>
+    </div>
+  {/if}
 
   {#if app.hasPublicationRange}
   <div class="group">
@@ -98,10 +110,10 @@
         {/each}
       </div>
       <div class="years">
-        <label>From year<input type="number" step="50" placeholder="any" value={f.lived[0] ?? ""} onchange={(e) => app.setFilters({ lived: [year(e.currentTarget.value), f.lived[1]] })} /></label>
-        <label>To year<input type="number" step="50" placeholder="any" value={f.lived[1] ?? ""} onchange={(e) => app.setFilters({ lived: [f.lived[0], year(e.currentTarget.value)] })} /></label>
+        <label>From year<input class="text-field" type="number" step="50" placeholder="any" value={f.lived[0] ?? ""} onchange={(e) => app.setFilters({ lived: [year(e.currentTarget.value), f.lived[1]] })} /></label>
+        <label>To year<input class="text-field" type="number" step="50" placeholder="any" value={f.lived[1] ?? ""} onchange={(e) => app.setFilters({ lived: [f.lived[0], year(e.currentTarget.value)] })} /></label>
       </div>
-      <p class="note">Years before the common era are negative: -500 is 500 BCE.</p>
+      <p class="note">Negative years are BCE.</p>
       <label class="line">Count someone who
         <select value={f.livedMatch} onchange={(e) => app.setFilters({ livedMatch: e.currentTarget.value as "within" | "overlap" })}>
           <option value="within">was born and died in these years</option>
@@ -136,6 +148,7 @@
         <label class="slider" title="Pushes every node away from every other node. Raise it to spread a crowded graph."><span>Repel</span><input type="range" min="0" max="20" step="0.5" bind:value={g.repel} /></label>
         <label class="slider" title="How firmly a connection pulls its two ends together."><span>Connection strength</span><input type="range" min="0" max="1" step="0.02" bind:value={g.linkForce} /></label>
         <label class="slider" title="The length connections try to have."><span>Connection length</span><input type="range" min="30" max="500" step="10" bind:value={g.linkDistance} /></label>
+        <label class="slider" title="How much harder a topic with many connections pushes, so that busy topics do not crowd into one place (at half strength in an exploration). The picture does not grow."><span>Room for busy topics</span><input type="range" min="0" max="2" step="0.1" bind:value={g.hubCharge} /></label>
         <label class="slider" title="Free space kept around every node and its name."><span>Space around nodes</span><input type="range" min="0" max="120" step="4" bind:value={g.gap} /></label>
         <button class="linkish" onclick={() => Object.assign(app.graph, DEFAULT_SETTINGS)}>Restore the defaults</button>
       {/if}
@@ -144,11 +157,14 @@
 </section>
 
 <style>
-  .filters { position: fixed; z-index: 24; left: 12px; top: 58px; bottom: calc(12px + var(--bottom-room, 0px)); width: min(340px, calc(100vw - 24px)); overflow: auto; box-shadow: var(--shadow); font-size: 13px; }
-  header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 4px; padding: 8px 8px 8px 14px; background: var(--surface); border-bottom: 1px solid var(--line); }
-  header strong { flex: 1; font-size: 14px; }
-  .group { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
-  .group + .group { border-top: 1px solid var(--line); }
+  .filters { position: fixed; z-index: 24; left: 12px; top: 66px; bottom: calc(12px + var(--bottom-room, 0px)); width: min(340px, calc(100vw - 24px)); overflow: auto; font-size: 13px;
+    background: var(--glass); backdrop-filter: blur(16px) saturate(1.2); -webkit-backdrop-filter: blur(16px) saturate(1.2); border-radius: var(--radius-l); box-shadow: var(--shadow);
+  }
+  header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 4px; padding: 10px 8px 10px 16px;
+    background: color-mix(in srgb, var(--surface) 88%, transparent); border-bottom: 1px solid var(--line); }
+  header strong { flex: 1; font-family: var(--font-read); font-size: 17px; font-weight: 600; }
+  /* Groups are set apart by space, not by rules. */
+  .group { padding: 14px 16px 10px; display: flex; flex-direction: column; gap: 9px; }
   h3 { margin: 0; font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--ink-3); font-weight: 600; }
   /* The handles move over the width less a handle. A bar stands exactly above the place of its month. */
   .bars { --handle: 14px; --pitch: calc((100% - var(--handle)) / max(1, var(--months) - 1)); display: flex; align-items: flex-end; gap: 1px; height: 34px; margin-left: calc(var(--handle) / 2 - var(--pitch) / 2); width: calc(var(--pitch) * var(--months)); }
@@ -158,8 +174,8 @@
      browser's track is switched off and the stretch between the two handles is drawn here. Only the
      handles take the pointer. */
   .range { --handle: 14px; position: relative; height: 20px; margin-top: -2px; }
-  .track, .chosen { position: absolute; top: 8px; height: 4px; border-radius: 2px; }
-  .track { left: 0; right: 0; background: var(--line); }
+  .track, .chosen { position: absolute; top: 9px; height: 2px; border-radius: 2px; }
+  .track { left: 0; right: 0; background: color-mix(in srgb, var(--ink) 18%, transparent); }
   .chosen { left: calc(var(--handle) / 2 + (100% - var(--handle)) * var(--from)); right: calc(var(--handle) / 2 + (100% - var(--handle)) * (1 - var(--to))); background: var(--accent); }
   .range input { position: absolute; inset: 0; width: 100%; height: 20px; margin: 0; padding: 0; background: none; appearance: none; -webkit-appearance: none; pointer-events: none; }
   .range input::-webkit-slider-runnable-track { background: none; }
@@ -169,12 +185,13 @@
   .ends { display: flex; justify-content: space-between; margin: 0; font-family: var(--font-data); font-size: 12px; color: var(--ink-2); }
   .years { display: flex; gap: 10px; }
   .years label { flex: 1; display: flex; flex-direction: column; gap: 2px; color: var(--ink-2); font-size: 12.5px; }
-  .years input { width: 100%; border: 1px solid var(--line); background: var(--surface); border-radius: 6px; padding: 4px 8px; font-family: var(--font-data); font-size: 13px; }
+  .years input { width: 100%; height: 32px; padding-inline: 10px; font-family: var(--font-data); }
   .note { margin: 0; }
+  .small { font-size: 12px; line-height: 1.45; color: var(--ink-3); }
   .line { display: flex; flex-direction: column; gap: 3px; color: var(--ink-2); }
   .check { flex-direction: row; align-items: center; gap: 8px; cursor: pointer; }
   .slider { display: flex; flex-direction: column; gap: 2px; color: var(--ink-2); }
-  .slider input { width: 100%; accent-color: var(--accent); }
+  .slider input { width: 100%; }
   .fold { border: 0; background: none; padding: 0; text-align: left; cursor: pointer; font: inherit; font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--ink-3); font-weight: 600; display: flex; gap: 6px; }
   .fold::before { content: "›"; display: inline-block; width: 10px; transition: transform 0.15s; }
   .fold[aria-expanded="true"]::before { transform: rotate(90deg); }

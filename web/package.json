@@ -10,7 +10,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
-    "test": "node --test \"src/lib/*.test.ts\"",
+    "test": "node --test \"src/lib/*.test.ts\" \"src/lib/research/*.test.ts\"",
     "models": "node scripts/fetch-model.mjs",
     "deploy": "npm run build && npx --yes wrangler@4.150.0 pages deploy dist --project-name structuring-the-spoken-record --branch main"
   },

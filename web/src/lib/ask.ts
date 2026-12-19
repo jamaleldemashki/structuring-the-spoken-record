@@ -155,33 +155,144 @@ export function topicsByMeaning(vectors: Float32Array[], topics: { ids: string[]
   return [...out].map(([id, score]) => ({ id, score })).sort((a, b) => b.score - a.score);
 }
 
+/** Why a passage was chosen for an answer: each signal it scored on, in words a reader can check. */
+export type ReasonKind = "relation" | "near" | "words" | "meaning";
+export interface Reason { kind: ReasonKind; text: string }
+
 export interface Evidence {
   passageId: string;
   /** The asked-about items this passage mentions. */
   ids: string[];
   score: number;
+  /** What else it scored on (rankEvidence), besides naming `ids`. */
+  reasons?: Reason[];
+}
+
+/** How the signals are fused (reciprocal rank fusion, Cormack et al. 2009) and how varied the list is. */
+export const RANKING = {
+  version: "names-tier/rrf-relation-near-words-meaning/diverse/1",
+  k: 60,
+  /** At most this many passages of one episode, and none next to one already chosen. */
+  perEpisode: 2,
+  /** Two passages this alike in meaning (cosine) count as one. */
+  duplicate: 0.95,
+  /** A passage among this many closest in meaning says so. */
+  meaningRank: 10,
+  /** Without asked items, the question's words are looked for in this many passages closest in meaning. */
+  wordsWithout: 300,
+};
+
+/** Words of a passage, for matching the question's own words: "soul" finds "souls". */
+function termHits(text: string, terms: string[]): Map<string, number> {
+  const out = new Map<string, number>();
+  if (!terms.length) return out;
+  for (const w of words(text)) {
+    for (const t of terms) if (w === t || (w.startsWith(t) && w.length <= t.length + 2)) out.set(t, (out.get(t) ?? 0) + 1);
+  }
+  return out;
 }
 
 /**
- * Passages that mention the items of the question, the ones that mention more of them
- * first, and among those the ones closest to the question in meaning. Without a question
- * vector (the model could not load) the order is by how many items are mentioned. With no
- * items, every passage is ranked by meaning.
+ * Passages for an answer. The ones naming more of the asked items come first: one item more
+ * counts for more than anything else. Within that, four signals are ranked on their own and
+ * fused by reciprocal rank (RANKING.k): a relation between two asked items stated in the passage;
+ * two asked items named in one or adjacent sentences (the pipeline's sentence gaps); the question's
+ * other words, weighted by how rare they are among the candidates; and closeness in meaning to the
+ * question. A signal a passage lacks adds nothing, and no score is shown as a probability. The
+ * list is then made varied: at most RANKING.perEpisode passages of an episode, none next to one
+ * already chosen, none nearly the same in meaning; such passages come only when nothing else is
+ * left. Without a question vector (the model could not load) meaning is left out. With no items,
+ * every passage that names something is a candidate.
  */
 export function rankEvidence(idx: Index, ids: string[], visible: Set<string>, question: Float32Array | null,
-  passages: Map<string, Int8Array> | null, n = 6): Evidence[] {
+  passages: Map<string, Int8Array> | null, n = 6, terms: string[] = []): Evidence[] {
   const wanted = new Set(ids);
-  const out: Evidence[] = [];
+  const candidates: { pid: string; hit: string[] }[] = [];
   for (const [pid, inside] of idx.passageEntities) {
     if (!visible.has(pid)) continue;
     const hit = [...inside].filter((id) => wanted.has(id));
     // A question that names nothing is answered by meaning alone, over all passages.
     if (!hit.length && (wanted.size || !question)) continue;
-    const v = passages?.get(pid);
-    out.push({ passageId: pid, ids: hit, score: question && v ? cosine(question, v) : 0 });
+    candidates.push({ pid, hit });
   }
-  // One item more counts for more than any difference in meaning.
-  return out.sort((a, b) => b.ids.length - a.ids.length || b.score - a.score || a.passageId.localeCompare(b.passageId)).slice(0, n);
+  const label = (id: string) => idx.entity.get(id)?.label ?? id;
+  // Relations stated between two asked items, and pairs named close together, by passage.
+  const stated = new Map<string, string[]>(), near = new Map<string, { gap: number; text: string }>();
+  for (const id of wanted) {
+    for (const ed of idx.edgesOf.get(id) ?? []) {
+      if (ed.source !== id || !wanted.has(ed.target)) continue;
+      if (ed.kind === "relation") {
+        for (const p of ed.evidence) stated.set(p, [...(stated.get(p) ?? []), `${label(ed.source)} ${ed.label} ${label(ed.target)}`]);
+      } else if (ed.gaps) {
+        ed.evidence.forEach((p, i) => {
+          const gap = ed.gaps![i];
+          if (gap !== null && gap <= 1 && (near.get(p)?.gap ?? 2) > gap)
+            near.set(p, { gap, text: `names ${label(ed.source)} and ${label(ed.target)} ${gap === 0 ? "in one sentence" : "in adjacent sentences"}` });
+        });
+      }
+    }
+  }
+  const meaning = new Map<string, number>();
+  if (question && passages) for (const { pid } of candidates) { const v = passages.get(pid); if (v) meaning.set(pid, cosine(question, v)); }
+  // The question's own words: rarer ones among the candidates weigh more (an idf over the candidates).
+  const found = new Map<string, Map<string, number>>(), df = new Map<string, number>();
+  // A question naming nothing has every passage as a candidate; its words are only looked for in
+  // those closest in meaning, so asking stays fast on a large archive.
+  const scanned = wanted.size || !meaning.size ? candidates
+    : [...candidates].sort((a, b) => (meaning.get(b.pid) ?? 0) - (meaning.get(a.pid) ?? 0)).slice(0, RANKING.wordsWithout);
+  if (terms.length) for (const { pid } of scanned) {
+    const hits = termHits(idx.passage.get(pid)?.text ?? "", terms);
+    if (hits.size) { found.set(pid, hits); for (const t of hits.keys()) df.set(t, (df.get(t) ?? 0) + 1); }
+  }
+  const lexical = new Map<string, number>();
+  for (const [pid, hits] of found) {
+    let score = 0;
+    for (const [t, tf] of hits) score += Math.log(1 + candidates.length / df.get(t)!) * (tf / (tf + 1.2));
+    lexical.set(pid, score);
+  }
+  const rankOf = (values: Map<string, number>) => {
+    const order = [...values].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    return new Map(order.map(([pid], i) => [pid, i + 1]));
+  };
+  const ranks = {
+    relation: rankOf(new Map([...stated].map(([p, l]) => [p, l.length]))),
+    near: rankOf(new Map([...near].map(([p, x]) => [p, 2 - x.gap]))),
+    words: rankOf(lexical),
+    meaning: rankOf(new Map([...meaning].map(([p, v]) => [p, v + 2]))),
+  };
+  const fused = (pid: string) => Object.values(ranks).reduce((sum, r) => sum + (r.has(pid) ? 1 / (RANKING.k + r.get(pid)!) : 0), 0);
+  const order = candidates.map((c) => ({ ...c, fused: fused(c.pid) }))
+    .sort((a, b) => b.hit.length - a.hit.length || b.fused - a.fused || (meaning.get(b.pid) ?? 0) - (meaning.get(a.pid) ?? 0) || a.pid.localeCompare(b.pid));
+  // A varied list: episodes, neighbours and near copies limited; the rest only if nothing else is left.
+  const chosen: typeof order = [], held: typeof order = [];
+  const perEpisode = new Map<string, number>();
+  for (const c of order) {
+    if (chosen.length >= n) break;
+    const p = idx.passage.get(c.pid), v = passages?.get(c.pid);
+    const crowded = p && ((perEpisode.get(p.episode_id) ?? 0) >= RANKING.perEpisode
+      || chosen.some((o) => { const q = idx.passage.get(o.pid); return q?.episode_id === p.episode_id && Math.abs(q.index - p.index) === 1; }));
+    const copy = v && chosen.some((o) => { const w = passages?.get(o.pid); return w && cosineInt(v, w) >= RANKING.duplicate; });
+    if (crowded || copy) { held.push(c); continue; }
+    chosen.push(c);
+    if (p) perEpisode.set(p.episode_id, (perEpisode.get(p.episode_id) ?? 0) + 1);
+  }
+  for (const c of held) if (chosen.length < n) chosen.push(c);
+  return chosen.map((c) => {
+    const reasons: Reason[] = [];
+    for (const text of stated.get(c.pid) ?? []) reasons.push({ kind: "relation", text: `states: ${text}` });
+    if (near.has(c.pid)) reasons.push({ kind: "near", text: near.get(c.pid)!.text });
+    const hits = found.get(c.pid);
+    if (hits) reasons.push({ kind: "words", text: `uses ${[...hits.keys()].map((t) => `“${t}”`).join(", ")}` });
+    if ((ranks.meaning.get(c.pid) ?? Infinity) <= RANKING.meaningRank) reasons.push({ kind: "meaning", text: "among the closest in meaning to the question" });
+    return { passageId: c.pid, ids: c.hit, score: meaning.get(c.pid) ?? 0, reasons };
+  });
+}
+
+/** Cosine of two stored int8 vectors. */
+function cosineInt(a: Int8Array, b: Int8Array): number {
+  let dot = 0, na = 0, nb = 0;
+  for (let i = 0; i < a.length; i++) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; }
+  return na && nb ? dot / Math.sqrt(na * nb) : 0;
 }
 
 /** A question reads as a question, not as a name: several words, or a question mark. */

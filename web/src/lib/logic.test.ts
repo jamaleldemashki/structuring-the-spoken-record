@@ -14,8 +14,8 @@ import { pairKey, replay, sceneEdges, sharedPartners, type Step } from "./scene.
 import { placeInTime, timeScale } from "./timeScale.ts";
 import { passageAt, runs, timedWords, wordAt } from "./follow.ts";
 import { cosine, decodeVectors, distance, nameIndex, parseQuestion, rankEvidence, topicsByMeaning } from "./ask.ts";
-import { applyShares, drawnLinks, hiddenLinks, nextStep, quota, rankPartners, stepOf, weighted } from "./strength.ts";
-import { wheelFactor } from "./zoom.ts";
+import { ALONE, applyShares, association, budget, coLevel, drawnLinks, hiddenLinks, nextStep, rankPartners, shownOf, stepOf, weighted } from "./strength.ts";
+import { isFine, RATE, wheelFactor } from "./zoom.ts";
 import { chooseLabels } from "./labels.ts";
 import { axisTicks, episodeLinks, itemPositions, itemsOfEpisodes, publicationScale, selectionPositions, episodeMarks } from "./episodes.ts";
 import { findAll, termPattern } from "./results.ts";
@@ -30,6 +30,8 @@ const site: Site = {
     { type: "Place", label: "Place", plural: "places", visible_by_default: false },
   ],
   lifespan_type: "Person", lived_presets: [], search_placeholder: "Search",
+  // Step 5: named relations, views and some "discussed together", as the tests below expect.
+  co_discussed_level: 0.5,
 };
 configureTypes(site);
 
@@ -90,46 +92,128 @@ test("a passage counts less for each pair the more items it names", () => {
     "a link whose passages are all outside the filters is not drawn");
 });
 
-test("every item gets the same share of its links, and a hub stays inside its quota", () => {
-  const co = (a: string, b: string, weight: number) =>
-    ({ id: `${a}${b}`, kind: "co_discussed", source: a, target: b, count: 1, pmi: 0, evidence: [], weight }) as CoEdge;
-  // A hub with 10 partners, each of which also knows a partner of its own.
-  const links = Array.from({ length: 10 }, (_, i) => [co("hub", `p${i}`, 1), co(`p${i}`, `q${i}`, 1)]).flat();
-  const degree = (edges: { source: string; target: string }[], id: string) => edges.filter((e) => e.source === id || e.target === id).length;
-  const at20 = drawnLinks(links, 0.2);
-  assert.equal(degree(at20, "hub"), 2, "20% of 10");
-  assert.equal(quota(0.2, 10), 2);
-  assert.equal(quota(0.2, 2), 1, "at least one");
-  assert.ok(new Set(at20.flatMap((e) => [e.source, e.target])).size === 21, "nobody falls off the map");
-  assert.equal(drawnLinks(links, 1).length, links.length, "100% draws every link");
-  // The badge is what is left.
-  assert.equal(hiddenLinks(links, at20).get("hub"), 8);
-  assert.equal(hiddenLinks(links, links).get("hub"), 0);
+test("the allowance is bounded, grows with the level, is exact at both ends and never smaller for more links", () => {
+  for (let d = 0; d <= 600; d++) {
+    assert.equal(budget(d, 0), 0, "level 0 adds nothing");
+    assert.equal(budget(d, 1), d, "level 1 draws every link");
+    let last = 0;
+    for (let s = 1; s <= 10; s++) {
+      const k = budget(d, s / 10);
+      assert.ok(k >= last && k <= d, `monotone in the level and bounded (d=${d})`);
+      assert.ok(k >= budget(Math.max(0, d - 1), s / 10), `an item with one more link never shows fewer (d=${d})`);
+      last = k;
+    }
+  }
+  // About the square root in the middle, and hubs held back early.
+  assert.equal(budget(513, 0.5), 22);
+  assert.equal(budget(9, 0.5), 3);
+  assert.equal(budget(513, 0.1), 1);
+  assert.equal(budget(5, -1), 0);
+  assert.equal(budget(5, 2), 5);
 });
 
-test("stronger links are drawn first and named relations always", () => {
-  const co = (id: string, a: string, b: string, weight: number) =>
-    ({ id, kind: "co_discussed", source: a, target: b, count: 1, pmi: 0, evidence: [], weight }) as CoEdge;
-  const rel = { id: "r", kind: "relation", source: "a", target: "z", predicate: "x", label: "x", status: "nli_supported", confidence: 1, evidence: [] } as Edge;
-  const links = [co("ab", "a", "b", 0.2), co("ac", "a", "c", 1), co("ad", "a", "d", 0.5), rel];
-  // Quota of a is 2 of 4: the relation and then the strongest link. b and d are not left without one.
-  const ids = drawnLinks(links, 0.5).map((e) => e.id);
-  assert.ok(ids.includes("r") && ids.includes("ac"));
-  // A pair with a relation and shared passages takes one place of the quota, not two.
-  const both = [rel, co("az", "a", "z", 1), co("ab", "a", "b", 1)];
-  assert.equal(drawnLinks(both, 1).length, 3);
-  assert.deepEqual(new Set(drawnLinks(links, 0.5).flatMap((e) => [e.source, e.target])), new Set(["a", "b", "c", "d", "z"]));
+test("association favours pairs mostly named together, weighed by how often", () => {
+  assert.equal(association(0, 5, 5), 0);
+  assert.equal(association(3, 10, 40), association(3, 40, 10), "symmetric");
+  assert.ok(association(10, 20, 20) > association(1, 1, 1), "ten shared passages beat one, even of two rare items");
+  assert.ok(association(5, 10, 10) > association(5, 10, 200), "a partner named everywhere counts less");
+  assert.ok(Number.isFinite(association(2, 0, 1)) && association(2, 0, 1) <= association(2, 2, 2), "a missing frequency is raised to the count");
+});
+
+const coE = (a: string, b: string, score: number, count = 1) =>
+  ({ id: `${a}~${b}`, kind: "co_discussed", source: a, target: b, count, pmi: 0, evidence: [], score, weight: 0 }) as CoEdge;
+const relE = (a: string, b: string, id = `r-${a}-${b}`) =>
+  ({ id, kind: "relation", source: a, target: b, predicate: "x", label: "x", status: "nli_supported", confidence: 1, evidence: ["p"] }) as Edge;
+
+const viewE = (a: string, b: string) =>
+  ({ id: `v-${a}-${b}`, kind: "relation", source: a, target: b, predicate: "view_on", label: "view on", status: "nli_supported", confidence: 1, evidence: ["p"] }) as Edge;
+
+// A hub with 40 partners; each partner also has two partners of its own, more specific to it.
+function hubGraph(): Edge[] {
+  const links: Edge[] = [];
+  for (let i = 0; i < 40; i++) {
+    links.push(coE("hub", `p${i}`, 0.1 + i / 1000));
+    links.push(coE(`p${i}`, `q${i}`, 0.9), coE(`p${i}`, `s${i}`, 0.5));
+  }
+  links.push(relE("hub", "p3"), relE("hub", "x"));
+  return links;
+}
+
+test("a higher level only adds links: nothing drawn disappears, whatever the order of the input", () => {
+  const links = hubGraph(), shuffled = [...links].reverse();
+  let before = new Set<string>();
+  for (let s = 0; s <= 10; s++) {
+    const now = drawnLinks(links, s / 10).map((e) => e.id);
+    assert.deepEqual([...now].sort(), drawnLinks(shuffled, s / 10).map((e) => e.id).sort(), "deterministic, independent of order");
+    for (const id of before) assert.ok(now.includes(id), `level ${s / 10} keeps ${id}`);
+    before = new Set(now);
+  }
+});
+
+test("named relations come in two tiers: specific ones at step 0, views from step 1, outside the allowance", () => {
+  const links = [...hubGraph(), viewE("hub", "p5"), viewE("q7", "p7"), viewE("hub", "x")];
+  const at = (level: number) => drawnLinks(links, level).map((e) => e.id).sort();
+  // p5, p7 and q7 have no specific relation, so each keeps its view as its anchor; x has one, so its view waits.
+  assert.deepEqual(at(0), ["r-hub-p3", "r-hub-x", "v-hub-p5", "v-q7-p7"], "step 0: specific relations, and anchors for the others");
+  assert.deepEqual(at(0.1), ["r-hub-p3", "r-hub-x", "v-hub-p5", "v-hub-x", "v-q7-p7"], "step 1: and the views, nothing discussed together");
+  for (let s = 2; s <= 10; s++) {
+    const ids = at(s / 10);
+    for (const id of ["r-hub-p3", "r-hub-x", "v-hub-p5", "v-q7-p7"]) assert.ok(ids.includes(id), `${id} at step ${s}`);
+    for (const id of ["hub~p3", "hub~p5", "p7~q7"]) assert.ok(!ids.includes(id), `${id} has a named relation: not drawn twice`);
+  }
+  // The hub's 38 other partners make its allowance; neither tier uses it up.
+  const deg = (edges: Edge[], id: string) => edges.filter((e) => e.kind === "co_discussed" && (e.source === id || e.target === id)).length;
+  assert.equal(deg(drawnLinks(links, 0.55), "hub"), budget(38, coLevel(0.55)));
+  assert.equal(deg(drawnLinks(links, 1), "hub"), 38, "step 10: all of them");
+});
+
+test("an item's own level follows the same tiers", () => {
+  const links = [relE("a", "b"), viewE("a", "c"), viewE("a", "b"), coE("a", "d", 0.9), coE("a", "e", 0.5), coE("a", "f", 0.1)];
+  const ranked = rankPartners(links).get("a")!;
+  assert.deepEqual(ranked.map((p) => p.id), ["b", "c", "d", "e", "f"], "specific, then views only, then the strongest");
+  assert.deepEqual(ranked.map((p) => [p.named, p.view]), [[true, false], [true, true], [false, false], [false, false], [false, false]]);
+  assert.equal(shownOf(ranked, ALONE), 0);
+  assert.equal(shownOf(ranked, 0), 1, "step 0: b, whose relation is specific");
+  assert.equal(shownOf(ranked, 0.1), 2, "step 1: and c");
+  assert.equal(shownOf(ranked, 0.2), 3, "step 2: and the strongest discussed together");
+  assert.equal(shownOf(ranked, 1), 5);
+  // b's view of a is drawn with the views, not with its specific relation.
+  const ids = (level: number) => applyShares([], rankPartners(links), new Map([["a", level]])).map((e) => e.id).sort();
+  assert.deepEqual(ids(0), ["r-a-b"]);
+  assert.deepEqual(ids(0.1), ["r-a-b", "v-a-b", "v-a-c"]);
+});
+
+test("every item with links keeps one from step 2, and small items do not fill up a hub", () => {
+  const links = hubGraph();
+  const at = drawnLinks(links, 0.2);
+  const ends = new Set(at.flatMap((e) => [e.source, e.target]));
+  for (const ed of links) assert.ok(ends.has(ed.source) && ends.has(ed.target), "nobody falls off the map");
+  // Each partner's strongest link is to its own partner, so the hub shows only its own allowance.
+  assert.equal(budget(39, coLevel(0.2)), 1, "step 2: one each");
+  assert.equal(at.filter((e) => e.kind === "co_discussed" && (e.source === "hub" || e.target === "hub")).length, 1);
+  assert.equal(hiddenLinks(links, drawnLinks(links, 1)).get("hub"), 0);
+});
+
+test("equal scores are ordered by shared passages, then by id, the same every time", () => {
+  const links = [coE("a", "c", 1, 1), coE("a", "b", 1, 1), coE("a", "d", 1, 3)];
+  const ranked = rankPartners(links).get("a")!.map((p) => p.id);
+  assert.deepEqual(ranked, ["d", "b", "c"]);
+  assert.deepEqual(rankPartners([...links].reverse()).get("a")!.map((p) => p.id), ranked);
 });
 
 test("the wheel zooms by the same rule on every device, and a slow turn still moves the view", () => {
   const notch = wheelFactor({ deltaY: -100, deltaMode: 0, ctrlKey: false }, 500);
-  assert.ok(notch > 1.3 && notch < 1.7, "one mouse notch is a clear step");
+  assert.ok(notch > 1.12 && notch < 1.25, "one mouse notch is a clear but gentle step");
   assert.ok(Math.abs(wheelFactor({ deltaY: 100, deltaMode: 0, ctrlKey: false }, 500) * notch - 1) < 1e-9, "out undoes in");
-  assert.ok(wheelFactor({ deltaY: -3, deltaMode: 1, ctrlKey: false }, 500) > 1.3, "lines are converted to pixels");
-  assert.ok(wheelFactor({ deltaY: -4, deltaMode: 0, ctrlKey: false }, 500) > 1.15, "a small step after a pause counts as a notch");
+  assert.ok(wheelFactor({ deltaY: -3, deltaMode: 1, ctrlKey: false }, 500) > 1.12, "lines are converted to pixels");
+  assert.ok(wheelFactor({ deltaY: -4, deltaMode: 0, ctrlKey: false }, 500) > 1.12, "a small step after a pause counts as a notch");
   assert.ok(wheelFactor({ deltaY: -4, deltaMode: 0, ctrlKey: false }, 16) < 1.03, "inside a trackpad gesture it stays small");
   assert.ok(wheelFactor({ deltaY: -5000, deltaMode: 0, ctrlKey: false }, 16) < 2.7, "one event can't jump");
   assert.equal(wheelFactor({ deltaY: 0, deltaMode: 0, ctrlKey: false }, 16), 1);
+  // A trackpad and a pinch are followed closely, a mouse notch glides.
+  assert.ok(isFine({ deltaY: -4, deltaMode: 0, ctrlKey: false }) && isFine({ deltaY: 30, deltaMode: 0, ctrlKey: true }));
+  assert.ok(!isFine({ deltaY: -100, deltaMode: 0, ctrlKey: false }) && !isFine({ deltaY: -3, deltaMode: 1, ctrlKey: false }));
+  assert.ok(RATE.fine > RATE.notch);
 });
 
 test("a hand-picked set of episodes replaces the publication window", () => {
@@ -205,11 +289,11 @@ test("an exploration grows one step at a time, and Back is replaying fewer steps
 });
 
 test("the share of one item changes only that item, and turning it down takes its partners away", () => {
-  const co = (a: string, b: string, weight: number) => ({ id: `${a}${b}`, kind: "co_discussed", source: a, target: b, count: 1, pmi: 0, evidence: [], weight }) as CoEdge;
+  const co = (a: string, b: string, score: number) => ({ id: `${a}${b}`, kind: "co_discussed", source: a, target: b, count: 1, pmi: 0, evidence: [], score }) as CoEdge;
   const links = [co("a", "b", 4), co("a", "c", 3), co("a", "d", 2), co("a", "e", 1), co("x", "y", 1), co("x", "z", 1)];
   const ranked = rankPartners(links);
   const input = { links, ranked, share: 0.25 };
-  assert.deepEqual(replay([{ kind: "start", id: "a" }], input).nodes, ["a", "b"], "a quarter of its four partners");
+  assert.deepEqual(replay([{ kind: "start", id: "a" }], input).nodes, ["a", "b"], "the first step of its four partners");
   const half = [{ kind: "start", id: "a" }, { kind: "share", id: "a", share: 0.5 }] as Step[];
   assert.deepEqual(replay(half, input).nodes, ["a", "b", "c"], "the strongest come first");
   assert.deepEqual(replay([...half, { kind: "share", id: "a", share: null }], input).nodes, ["a", "b"], "back to where it started");
@@ -223,18 +307,19 @@ test("the share of one item changes only that item, and turning it down takes it
 });
 
 test("partners are ranked with named relations first, and a pair counts once", () => {
-  const co = (b: string, weight: number) => ({ id: `a${b}`, kind: "co_discussed", source: "a", target: b, count: 1, pmi: 0, evidence: [], weight }) as CoEdge;
+  const co = (b: string, score: number) => ({ id: `a${b}`, kind: "co_discussed", source: "a", target: b, count: 1, pmi: 0, evidence: [], score }) as CoEdge;
   const rel = { id: "r", kind: "relation", source: "a", target: "z", predicate: "x", label: "x", status: "nli_supported", confidence: 1, evidence: [] } as Edge;
   const ranked = rankPartners([co("b", 5), co("z", 1), rel], (id) => (id === "b" ? 9 : 0)).get("a")!;
   assert.deepEqual(ranked.map((p) => p.id), ["z", "b"]);
-  assert.equal(ranked[0].edges.length, 2);
+  assert.deepEqual(ranked[0].edges.map((e) => e.id), ["r"], "drawn as its relation, not a second time as discussed together");
+  assert.equal(shownOf(ranked, 0), 1, "at the lowest level the named relation stays");
 });
 
 test("adding an item brings the chain that links it to what is shown", () => {
   const ds = dataset(), idx = buildIndex(ds), f = defaultFilters(ds);
   const vp = visiblePassages(ds, idx, f), edges = visibleEdges(ds, idx, vp, f);
   const ranked = rankPartners(edges);
-  const scene = replay([{ kind: "start", id: "soul", share: 0 }, { kind: "add", id: "aq", share: 0 }] as Step[], { links: edges, ranked, share: 1 });
+  const scene = replay([{ kind: "start", id: "soul", share: ALONE }, { kind: "add", id: "aq", share: ALONE }] as Step[], { links: edges, ranked, share: 1 });
   assert.deepEqual(scene.nodes, ["soul", "aq", "ar"]);
   assert.deepEqual(scene.tree.map((e) => e.id).sort(), ["c1", "r1"]);
   const g = buildGraph(edges, idx, vp, { mode: "focused", focus: "aq", path: null,
@@ -322,10 +407,9 @@ test("search groups results by type, then episodes, then lines in the transcript
 
 test("start page questions are worked out from the data, so each one has an answer", () => {
   const ds = dataset();
-  const found = suggestions(ds, ds.edges);
-  assert.deepEqual(found.map((s) => s.kind), ["connection", "topic"], "no period question without presets");
-  assert.equal(found[0].text, "How is aq connected to ar?");
-  assert.equal(found[1].text, "What does the podcast say about soul?");
+  const found = suggestions(ds);
+  assert.deepEqual(found.map((s) => s.kind), ["topic"], "no period question without presets, and no connection question");
+  assert.equal(found[0].text, "What does the podcast say about soul?");
 });
 
 test("the 3D time axis keeps time in order, gives dense periods more room and clamps outliers", () => {
@@ -392,7 +476,8 @@ test("evidence mentioning more of the asked items comes first, then the closest 
   const vec = (a: number, b: number) => Int8Array.from([a, b]);
   const passages = new Map([["p1", vec(127, 0)], ["p2", vec(0, 127)], ["p3", vec(90, 90)]]);
   const q = Float32Array.from([0, 1]);
-  assert.deepEqual(rankEvidence(idx, ["aq", "ar"], all, q, passages).map((e) => e.passageId), ["p1", "p2", "p3"]);
+  // p2 is closer in meaning than p3, but it is the passage right after p1 in the same episode, so it waits.
+  assert.deepEqual(rankEvidence(idx, ["aq", "ar"], all, q, passages).map((e) => e.passageId), ["p1", "p3", "p2"]);
   assert.deepEqual(rankEvidence(idx, ["soul"], all, q, passages).map((e) => e.passageId), ["p2", "p3"]);
   assert.deepEqual(rankEvidence(idx, [], all, q, passages).map((e) => e.passageId), ["p2", "p3", "p1"], "no names: meaning alone");
   assert.deepEqual(rankEvidence(idx, [], all, null, null), [], "no names and no model: nothing to rank by");
@@ -404,7 +489,7 @@ test("evidence mentioning more of the asked items comes first, then the closest 
 
 test("a question shows only the asked items and the chain between them", () => {
   const ds = dataset();
-  const scene = replay([{ kind: "start", id: "aq", share: 0 }, { kind: "add", id: "soul", share: 0 }], { links: ds.edges, ranked: rankPartners(ds.edges), share: 1 });
+  const scene = replay([{ kind: "start", id: "aq", share: ALONE }, { kind: "add", id: "soul", share: ALONE }], { links: ds.edges, ranked: rankPartners(ds.edges), share: 1 });
   assert.deepEqual(scene.nodes, ["aq", "soul", "ar"], "Aristotle is the link between Aquinas and the soul");
 });
 
@@ -575,6 +660,8 @@ test("every view has an address that leads back to it", () => {
     { view: "episodes", episode: "ep-1", passage: "p-1", open: null },
     { view: "episodes", episode: null, passage: null, open: null },
     { view: "timeline", open: "ce-9" },
+    { view: "discover", lens: "atlas", focus: null, open: null },
+    { view: "discover", lens: "genealogy", focus: "ce-4", open: "ce-5" },
   ];
   for (const r of routes) assert.deepEqual(readRoute(writeRoute(r)), r);
 });
@@ -636,8 +723,8 @@ test("a connection kept as an exploration holds its topics and links, and only g
   const link = (id: string, source: string, target: string) => ({ id, kind: "relation", source, target, label: "x", status: "nli_supported", evidence: ["p"] }) as unknown as Edge;
   const links = [link("ab", "a", "b"), link("bc", "b", "c"), link("cd", "c", "d"), link("ce", "c", "e")];
   const ranked = rankPartners(links, () => 1);
-  // A chain a, b, c with shares of nothing: exactly the chain.
-  const chain: Step[] = [{ kind: "start", id: "a", share: 0 }, { kind: "add", id: "b", share: 0 }, { kind: "add", id: "c", share: 0 }];
+  // A chain a, b, c, each alone: exactly the chain, without the other named relations of c.
+  const chain: Step[] = [{ kind: "start", id: "a", share: ALONE }, { kind: "add", id: "b", share: ALONE }, { kind: "add", id: "c", share: ALONE }];
   const input = { links, ranked, share: 0.5 };
   const first = replay(chain, input);
   assert.deepEqual([...first.nodes].sort(), ["a", "b", "c"]);
@@ -652,6 +739,12 @@ test("a link's count is of the passages in view", () => {
   const ed = { id: "x", kind: "co_discussed", source: "a", target: "b", count: 3, pmi: 1, evidence: ["p1", "p2", "p3"] } as CoEdge;
   const [inView] = weighted([ed], new Set(["p1", "p3"]), new Map([["p1", 1], ["p2", 1], ["p3", 1]]));
   assert.equal(inView.count, 2);
+  // The association is of the passages in view too: under a filter it follows what is shown.
+  const passagesOf = new Map([["a", new Set(["p1", "p2", "p3", "p4"])], ["b", new Set(["p1", "p2", "p3"])]]);
+  const [all] = weighted([ed], new Set(["p1", "p2", "p3", "p4"]), new Map(), passagesOf);
+  const [some] = weighted([ed], new Set(["p1", "p3"]), new Map(), passagesOf);
+  assert.equal(all.score, association(3, 4, 3));
+  assert.equal(some.score, association(2, 2, 2));
 });
 
 test("the dots of a cut excerpt stay outside a linked name", () => {
@@ -674,7 +767,7 @@ test("two topics together bring what they share first, with both its links", () 
     co("a-lop", "a", "lop", 30), co("b-lop", "b", "lop", 1)];
   const ranked = rankPartners(links, () => 1);
   assert.deepEqual(sharedPartners("a", "b", ranked).map((s) => [s.id, s.a, s.b]), [["virtue", 7, 9], ["lop", 30, 1]]);
-  const steps: Step[] = [{ kind: "start", id: "a", share: 0 }, { kind: "together", id: pairKey("a", "b"), a: "a", b: "b", share: 0.5 }];
+  const steps: Step[] = [{ kind: "start", id: "a", share: ALONE }, { kind: "together", id: pairKey("a", "b"), a: "a", b: "b", share: 0.5 }];
   const scene = replay(steps, { links, ranked, share: 0.1 });
   assert.deepEqual([...scene.nodes].sort(), ["a", "b", "virtue"]);
   assert.deepEqual(scene.tree.map((e) => e.id).sort(), ["a-virtue", "ab", "b-virtue"]);
@@ -717,4 +810,96 @@ test("episode marks stay apart however many episodes a podcast has", () => {
     assert.ok(rowGap * out >= drawn, `${count} at ${scale}: between rows`);
     assert.ok(size >= 7, `${count} at ${scale}: still visible`);
   }
+});
+
+test("a strip card is as wide as its title needs for two lines", async () => {
+  const { twoLineWidth } = await import("./format.ts");
+  const measure = (t: string) => t.length * 10; // 10 px a character
+  assert.equal(twoLineWidth("Short title", measure, 196, 320), 196, "fits already");
+  // 41 characters: "aaaa bbbb ... " needs lines of about half
+  const w = twoLineWidth("Animal Vegetable Mineral Albert the Great", measure, 100, 400);
+  assert.ok(w >= 200 && w <= 250, `two lines at ${w}`);
+  assert.equal(twoLineWidth("x ".repeat(80).trim(), measure, 196, 320), 320, "never wider than max");
+});
+
+test("an export file in parts is joined in order", async () => {
+  const files: Record<string, unknown> = {
+    "d/edges.json": { split_parts: ["edges.part-1.json", "edges.part-2.json"] },
+    "d/edges.part-1.json": [{ id: "a" }, { id: "b" }],
+    "d/edges.part-2.json": [{ id: "c" }],
+    "d/site.json": { split: 1 },
+  };
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (url: string) => new Response(JSON.stringify(files[url]))) as typeof fetch;
+  try {
+    const { loadFile } = await import("./data.ts");
+    assert.deepEqual(await loadFile("d", "edges"), [{ id: "a" }, { id: "b" }, { id: "c" }]);
+    assert.deepEqual(await loadFile("d", "site"), { split: 1 });
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+test("discussed-together links named in one sentence come before those named further apart", async () => {
+  const { closestFirst, closestGap, coOrder } = await import("./strength.ts");
+  const co = (id: string, evidence: string[], gaps: number[] | undefined, score: number) =>
+    ({ id, kind: "co_discussed", source: "a", target: id, count: evidence.length, pmi: 0, evidence, gaps, score }) as CoEdge;
+  const far = co("far", ["p1", "p2", "p3"], [2, 2, 2], 9), close = co("close", ["p4"], [0], 0.1), next = co("next", ["p5", "p6"], [2, 1], 1);
+  assert.deepEqual([far, next, close].sort(coOrder).map((e) => e.id), ["close", "next", "far"]);
+  // Within one closeness the score decides, and data without gaps orders by the score alone, as before.
+  assert.deepEqual([co("x", ["p"], undefined, 1), co("y", ["q"], undefined, 2)].sort(coOrder).map((e) => e.id), ["y", "x"]);
+  // The closeness is of the passages in view: a filter that hides the close passage makes the link far.
+  assert.equal(closestGap(next, new Set(["p5"])), 2);
+  const [inView] = weighted([next], new Set(["p5"]), new Map());
+  assert.equal(inView.gap, 2);
+  assert.deepEqual(closestFirst(next, ["p5", "p6"]), ["p6", "p5"]);
+});
+
+test("at step 0 a topic without a specific relation keeps its strongest view on, marked as its anchor", async () => {
+  const { anchors } = await import("./strength.ts");
+  const rel = (id: string, source: string, target: string, predicate: string, n: number) =>
+    ({ id, kind: "relation", source, target, predicate, label: predicate, status: "nli_supported", confidence: 0.9,
+       evidence: Array.from({ length: n }, (_, i) => `${id}${i}`) }) as Edge;
+  const links = [rel("s1", "plato", "aristotle", "influenced_by", 3), rel("v1", "plato", "soul", "view_on", 2),
+    rel("v2", "aristotle", "soul", "view_on", 5), rel("v3", "plato", "forms", "view_on", 1), rel("v4", "aristotle", "virtue", "view_on", 1)];
+  const at0 = drawnLinks(links, 0);
+  // Plato and Aristotle have a specific relation. Soul, forms and virtue each keep one view on: soul its strongest.
+  assert.deepEqual(at0.map((e) => e.id).sort(), ["s1", "v2", "v3", "v4"]);
+  assert.ok(at0.filter((e) => e.id !== "s1").every((e) => e.kind === "relation" && e.anchor));
+  assert.deepEqual(anchors([...links].reverse()).map((e) => e.id).sort(), ["v2", "v3", "v4"], "independent of order");
+  // Step 1 draws every view on, none of them as an anchor, and nothing drawn at step 0 disappears.
+  const at1 = drawnLinks(links, 0.1);
+  assert.deepEqual(at1.map((e) => e.id).sort(), ["s1", "v1", "v2", "v3", "v4"]);
+  assert.ok(at1.every((e) => !(e.kind === "relation" && e.anchor)));
+  // One item's own level 0 shows the same anchor as the map.
+  const ranked = rankPartners(links);
+  assert.deepEqual(applyShares([], ranked, new Map([["soul", 0]])).map((e) => e.id), ["v2"]);
+  assert.deepEqual(applyShares([], ranked, new Map([["plato", 0]])).map((e) => e.id), ["s1"], "a specific relation is enough");
+  assert.equal(shownOf(ranked.get("soul")!, ALONE), 0, "alone stays alone");
+});
+
+test("answer passages fuse their signals, say why they were chosen, and vary by episode", async () => {
+  const { RANKING } = await import("./ask.ts");
+  const ds = dataset();
+  // Six passages of one episode name both items, one of another; p1 states the relation, p4 names both in one sentence.
+  ds.episodes = [...ds.episodes, { id: "e3", code: "C 3", title: "Three", date: "2021-01-01", series: "C", era: null, audio_url: null, source_url: null, passage_count: 6 }];
+  const texts = ["", "The soul and the intellect.", "", "Aquinas and Aristotle met here.", "Nothing much.", "Souls again, the soul.", "Plain."];
+  ds.passages = [...ds.passages, ...texts.slice(3).map((text, i) => ({ id: `q${i}`, episode_id: "e3", index: i * 2, start_s: 0, end_s: 1, word_count: 5, text }))];
+  ds.entities = [ent("aq", "Person", ["p1", "q0", "q1", "q2", "q3"]), ent("ar", "Person", ["p1", "q0", "q1", "q2", "q3", "p3"]), ent("soul", "Concept", ["p3"])];
+  ds.edges = [
+    { id: "r1", kind: "relation", source: "aq", target: "ar", predicate: "influenced_by", label: "influenced by", status: "nli_supported", confidence: 0.9, evidence: ["p1"] },
+    { id: "c1", kind: "co_discussed", source: "aq", target: "ar", count: 5, pmi: 1, evidence: ["p1", "q0", "q1", "q2", "q3"], gaps: [2, 0, 2, 2, 2] },
+  ] as Dataset["edges"];
+  const idx = buildIndex(ds), all = new Set(ds.passages.map((p) => p.id));
+  const ranked = rankEvidence(idx, ["aq", "ar"], all, null, null, 6, ["soul"]);
+  // Both named everywhere but p3; the stated relation and the one-sentence pair come first.
+  assert.deepEqual(ranked.slice(0, 2).map((e) => e.passageId), ["p1", "q0"]);
+  assert.deepEqual(ranked[0].reasons!.map((r) => r.kind), ["relation"]);
+  assert.equal(ranked[1].reasons![0].text, "names aq and ar in one sentence");
+  // No more than RANKING.perEpisode of episode e3 before the others, which come only when nothing else is left.
+  const e3 = ranked.map((e) => idx.passage.get(e.passageId)!.episode_id === "e3");
+  assert.ok(e3.slice(0, 1 + RANKING.perEpisode).filter(Boolean).length <= RANKING.perEpisode);
+  // The question's own word counts for a passage that names only one asked item.
+  const soul = rankEvidence(idx, ["ar"], all, null, null, 6, ["soul"]).find((e) => e.passageId === "q2");
+  assert.deepEqual(soul?.reasons?.map((r) => r.text), ["uses “soul”"]);
 });

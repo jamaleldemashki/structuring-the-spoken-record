@@ -3,7 +3,8 @@
   // its transcript.
   import { app } from "../lib/state.svelte.ts";
   import { EPISODE_TYPE, typeVar } from "../lib/entityStyle.ts";
-  import { plural } from "../lib/format.ts";
+  import { formatDay, plural } from "../lib/format.ts";
+  import MapMark from "./MapMark.svelte";
 
   let { id }: { id: string } = $props();
   const SHOWN = 14;
@@ -15,13 +16,13 @@
 
 <span class="eyebrow"><span class="dot" style:background={typeVar(EPISODE_TYPE)}></span>Episode</span>
 <h2 class="serif">{ep.title}</h2>
-<p class="note">{ep.code} · {ep.date ?? "date unknown"}{ep.era ? ` · ${ep.era}` : ""} · {plural(ep.passage_count, "passage")}</p>
+<p class="note">{ep.code} · {ep.date ? formatDay(ep.date) : "date unknown"}{ep.era ? ` · ${ep.era}` : ""} · {plural(ep.passage_count, "passage")}</p>
 
 <!-- On the map the bar over the graph has these. -->
 {#if app.view !== "explore"}
   <div class="actions">
     <button class="btn" onclick={() => app.readEpisode(id)}>Read the transcript</button>
-    <button class="btn ghost" onclick={() => app.showOnly([id])}>Show in the map</button>
+    <button class="btn ghost" onclick={() => app.showOnly([id])}><MapMark size={22} />Show in the map</button>
   </div>
 {/if}
 

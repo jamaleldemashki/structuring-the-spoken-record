@@ -8,11 +8,12 @@
   const name = $derived(episode?.code ?? app.idx!.entity.get(id)?.label ?? id);
   function open(ev: MouseEvent) {
     ev.preventDefault();
+    app.pointed = null;
     app.follow(() => (episode ? app.selectEpisode(id) : app.selectEntity(id)));
   }
 </script>
 
-<a href="#/map?open={id}" title="Open {name}" onclick={open}>{name}</a>
+<a href="#/map?open={id}" title="Open {name}" onclick={open} onpointerenter={() => (app.pointed = episode ? null : id)} onpointerleave={() => (app.pointed = null)}>{name}</a>
 
 <style>
   a { color: inherit; text-decoration: underline; text-decoration-color: var(--ink-3); text-decoration-thickness: 1px; text-underline-offset: 3px; }

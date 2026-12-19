@@ -15,10 +15,10 @@
 // A step can also name an episode. Episodes are not nodes of the scene, they are drawn next to
 // the items that are in it, so such a step brings in that share of the items the episode names.
 import { edgeRank, shortestPath, adjacency } from "./graph.ts";
-import { applyShares, portionOf, type RankedPartner } from "./strength.ts";
+import { applyShares, portionOf, shownOf, type RankedPartner } from "./strength.ts";
 import type { Edge } from "./types.ts";
 
-// `share` overrides the starting share of a start or add step. A question uses 0: only the asked
+// `share` overrides the starting share of a start or add step. A question uses ALONE: only the asked
 // items and the chains between them. In a share step, null goes back to the starting share.
 export type Step =
   | { kind: "start"; id: string; share?: number }
@@ -46,8 +46,8 @@ export interface SharedPartner {
   b: number;
 }
 
-/** How many passages stand behind a link. A named relation has its evidence, shared passages their count. */
-const passagesBehind = (p: RankedPartner) => Math.max(...p.edges.map((ed) => (ed.kind === "co_discussed" ? ed.count : ed.evidence.length)));
+/** How many passages in view stand behind a link (filters.ts sets `count` on both kinds). */
+const passagesBehind = (p: RankedPartner) => Math.max(...p.edges.map((ed) => (ed.kind === "co_discussed" ? ed.count : ed.count ?? ed.evidence.length)));
 
 /**
  * What two items are both connected to. Ordered by the weaker of the two links, so what ranks high
@@ -135,7 +135,7 @@ export function replay(steps: Step[], { links, ranked, share, episodeItems = new
       for (const item of items.slice(0, portionOf(part, items.length))) if (!hidden.has(item)) add(item);
     } else if (shown.has(id)) {
       const partners = ranked.get(id) ?? [];
-      for (const p of partners.slice(0, portionOf(part, partners.length))) if (!hidden.has(p.id)) add(p.id);
+      for (const p of partners.slice(0, shownOf(partners, part))) if (!hidden.has(p.id)) add(p.id);
     }
   }
   nodes = nodes.filter((id) => shown.has(id));
