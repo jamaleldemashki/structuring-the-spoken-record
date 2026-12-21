@@ -122,6 +122,13 @@ export const VIEW_LEVEL = 0.1;
 /** A named relation of the second tier. */
 export const isView = (ed: Edge) => ed.kind === "relation" && ed.predicate === VIEW_PREDICATE;
 
+/** An experimental relation between ideas (claims.py): not an ordinary assertion, so the map draws
+ *  it only from the step that draws "view on", and never as an item's anchor. */
+export const isExperimental = (ed: Edge) => ed.kind === "relation" && !!ed.experimental;
+
+/** A relation drawn only from step 1 on: "view on", or an experimental one. */
+const fromStepOne = (ed: Edge) => isView(ed) || isExperimental(ed);
+
 /** Whether a level draws "view on". */
 export const viewsAt = (level: number) => level >= VIEW_LEVEL - 1e-9;
 
@@ -232,7 +239,7 @@ function strongerView(mentions: (id: string) => number) {
 export function anchors(links: Edge[], mentions: (id: string) => number = () => 0): Edge[] {
   const specific = new Set<string>(), views = new Map<string, Map<string, Edge[]>>();
   for (const ed of links) {
-    if (ed.kind !== "relation") continue;
+    if (ed.kind !== "relation" || isExperimental(ed)) continue;
     if (!isView(ed)) { specific.add(ed.source); specific.add(ed.target); continue; }
     for (const [id, other] of [[ed.source, ed.target], [ed.target, ed.source]]) {
       if (!views.has(id)) views.set(id, new Map());
@@ -256,7 +263,7 @@ export function drawnLinks(links: Edge[], level: number, mentions: (id: string) 
   const ranks = localRanks(co);
   const t = coLevel(level), views = viewsAt(level);
   const within = (id: string, ed: CoEdge) => { const r = ranks.get(id)!; return r.get(ed.id)! < budget(r.size, t); };
-  return [...links.filter((ed) => ed.kind === "relation" && (views || !isView(ed))), ...(views ? [] : anchors(links, mentions)),
+  return [...links.filter((ed) => ed.kind === "relation" && (views || !fromStepOne(ed))), ...(views ? [] : anchors(links, mentions)),
     ...co.filter((ed) => within(ed.source, ed) || within(ed.target, ed))];
 }
 
@@ -275,8 +282,10 @@ export interface RankedPartner {
   edges: Edge[];
   /** Linked by a named relation: drawn from its tier on, outside the allowance. */
   named: boolean;
-  /** Linked only by "view on": the second tier. */
+  /** Linked only by "view on" or experimental relations: the second tier. */
   view: boolean;
+  /** Linked only by experimental relations: after the "view on" ones, never an anchor. */
+  experimental?: boolean;
 }
 
 const tierOf = (p: RankedPartner) => (!p.named ? 2 : p.view ? 1 : 0);
@@ -292,8 +301,8 @@ export function rankPartners(links: Edge[], mentions: (id: string) => number = (
   const out = new Map<string, RankedPartner[]>();
   const add = (a: string, p: RankedPartner) => { if (!out.has(a)) out.set(a, []); out.get(a)!.push(p); };
   for (const [key, eds] of relations) {
-    const [a, b] = key.split("|"), view = eds.every(isView);
-    add(a, { id: b, edges: eds, named: true, view }); add(b, { id: a, edges: eds, named: true, view });
+    const [a, b] = key.split("|"), view = eds.every(fromStepOne), experimental = eds.every(isExperimental);
+    add(a, { id: b, edges: eds, named: true, view, experimental }); add(b, { id: a, edges: eds, named: true, view, experimental });
   }
   for (const [key, ed] of together) {
     if (relations.has(key)) continue;
@@ -303,7 +312,8 @@ export function rankPartners(links: Edge[], mentions: (id: string) => number = (
   // Named partners in the order `anchors` picks the strongest "view on" by, so one item's level 0
   // shows the same anchor as the map.
   const named = strongerView(mentions);
-  for (const list of out.values()) list.sort((x, y) => tierOf(x) - tierOf(y)
+  // Experimental partners come after the "view on" ones of their tier, so they are never the anchor.
+  for (const list of out.values()) list.sort((x, y) => tierOf(x) - tierOf(y) || Number(!!x.experimental) - Number(!!y.experimental)
     || (x.named ? named([x.id, x.edges], [y.id, y.edges]) : coOrder(x.edges[0] as CoEdge, y.edges[0] as CoEdge)));
   return out;
 }
@@ -323,8 +333,8 @@ export const ALONE = -1;
 export function shownOf(partners: RankedPartner[], level: number): number {
   if (level < 0) return 0;
   const specific = partners.filter((p) => tierOf(p) === 0).length, views = partners.filter((p) => tierOf(p) === 1).length;
-  // Step 0: the specific ones, or else the one strongest "view on" (its anchor, see `anchors`).
-  if (!viewsAt(level)) return specific || Math.min(1, views);
+  // Step 0: the specific ones, or else the one strongest "view on" (its anchor, see `anchors`), never an experimental one.
+  if (!viewsAt(level)) return specific || Math.min(1, partners.filter((p) => tierOf(p) === 1 && !p.experimental).length);
   return specific + views + budget(partners.length - specific - views, coLevel(level));
 }
 
@@ -353,7 +363,7 @@ export function applyShares(base: Edge[], ranked: Map<string, RankedPartner[]>, 
     const views = viewsAt(share);
     // Below step 1 a "view on" partner is among those shown only as the item's anchor.
     for (const p of partners.slice(0, shownOf(partners, share)))
-      for (const ed of p.edges) if (views || !isView(ed) || tierOf(p) === 1) chosen.set(ed.id, views || !isView(ed) ? ed : { ...ed, anchor: true } as Edge);
+      for (const ed of p.edges) if (views || !fromStepOne(ed) || (tierOf(p) === 1 && !p.experimental)) chosen.set(ed.id, views || !fromStepOne(ed) ? ed : { ...ed, anchor: true } as Edge);
   }
   const kept = base.filter((ed) => !shares.has(ed.source) && !shares.has(ed.target));
   return [...kept, ...chosen.values()];

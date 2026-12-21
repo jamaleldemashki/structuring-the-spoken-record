@@ -5,9 +5,10 @@
 //   npm run data -- <export folder> <id>          that export   -> public/data/<id>  (open the app with ?archive=<id>)
 //
 // The file list and checksums come from the export's manifest, so the app always gets a
-// complete and unchanged export in the data version it reads.
+// complete and unchanged export in the data version it reads. Afterwards public/data/archives.json
+// lists every archive under public/data, which the app's archive switch offers (src/lib/archives.ts).
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -48,3 +49,20 @@ for (const f of files) rmSync(join(target, f), { force: true });
 mkdirSync(target, { recursive: true });
 for (const f of files) cpSync(join(source, "data", f), join(target, f));
 console.log(`Copied ${files.length} checked files from ${source} to ${target}`);
+
+// The archives now under public/data: the default one in the folder itself, every other one in a
+// folder of its own. The list is made from what is there, so it never names a missing archive.
+const root = resolve(here, "../public/data");
+const readJson = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {});
+function describe(dir, path) {
+  const site = readJson(join(dir, "site.json"));
+  const summary = readJson(join(dir, "summary.json"));
+  return { path, id: site.archive_id ?? path, title: site.title ?? path, subtitle: site.subtitle ?? undefined, episodes: summary.episodes };
+}
+const archives = [];
+if (existsSync(join(root, "site.json"))) archives.push(describe(root, ""));
+for (const d of readdirSync(root, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)))
+  if (d.isDirectory() && /^[a-z0-9][a-z0-9-]{0,63}$/.test(d.name) && existsSync(join(root, d.name, "site.json")))
+    archives.push(describe(join(root, d.name), d.name));
+writeFileSync(join(root, "archives.json"), `${JSON.stringify({ archives }, null, 1)}\n`);
+console.log(`Listed ${archives.length} archive${archives.length === 1 ? "" : "s"} in ${join(root, "archives.json")}`);

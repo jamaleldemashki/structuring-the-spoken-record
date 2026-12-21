@@ -1,3 +1,4 @@
+import { archivePath } from "./archives.ts";
 import { configureTypes } from "./entityStyle.ts";
 import { setLargestTopic } from "./forces.ts";
 import { passageWeights } from "./strength.ts";
@@ -7,11 +8,11 @@ const FILES = ["site", "episodes", "passages", "entities", "edges", "related", "
 
 /**
  * Where the archive's data lives. One build can serve several podcasts side by side:
- * ?archive=<id> reads ./data/<id>/, otherwise ./data/.
+ * ?archive=<id> reads ./data/<id>/, otherwise ./data/ (archives.ts).
  */
 export function dataBase(search = location.search): string {
-  const id = new URLSearchParams(search).get("archive");
-  return id && /^[a-z0-9][a-z0-9-]{0,63}$/.test(id) ? `./data/${id}` : "./data";
+  const id = archivePath(search);
+  return id ? `./data/${id}` : "./data";
 }
 
 async function fetchJson(url: string): Promise<unknown> {
@@ -36,6 +37,10 @@ export async function loadFile(base: string, name: string): Promise<unknown> {
 export async function loadDataset(base = dataBase()): Promise<Dataset> {
   const parts = await Promise.all(FILES.map(async (name) => [name, await loadFile(base, name)] as const));
   const ds = Object.fromEntries(parts) as unknown as Dataset;
+  // Only exports with the discourse step have claims; the others work as before. A host that answers
+  // a missing file with the app's page (the dev server, a host without a 404 page) gives no JSON.
+  const claims = await fetch(`${base}/claims.json`).then((r) => (r.ok ? r.json() : undefined)).catch(() => undefined);
+  if (Array.isArray(claims)) ds.claims = claims as Dataset["claims"];
   if (ds.site.schema_version !== SCHEMA_VERSION)
     throw new Error(`This data was exported with schema version ${ds.site.schema_version}, but the app reads version ${SCHEMA_VERSION}. Re-run the export-web stage.`);
   configureTypes(ds.site);

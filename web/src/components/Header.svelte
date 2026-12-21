@@ -2,6 +2,7 @@
   import { app } from "../lib/state.svelte.ts";
   import { activeFilterCount } from "../lib/filters.ts";
   import Search from "./Search.svelte";
+  import ArchiveSwitch from "./ArchiveSwitch.svelte";
   import { research, showResearch } from "../lib/research/tracker.svelte.ts";
 
   let { filterable }: { filterable: boolean } = $props();
@@ -87,6 +88,8 @@
       </svg>
     </button>
   </div>
+  <!-- The corner: the way to the other archives of this build, if it has any. -->
+  <ArchiveSwitch roomy={app.view === "start"} />
 </header>
 
 <style>

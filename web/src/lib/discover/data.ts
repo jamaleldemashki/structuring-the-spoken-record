@@ -31,7 +31,8 @@ export interface Genealogy {
   checks?: { lines: number; checked: number; flagged: number };
 }
 
-export interface AreaProfile { archive: number; episodes: number; weight: number; passages: number; concepts: [string, number][]; evidence: string[] }
+/** `archive` and `episodes` are null where the area has no share at all to compare with (exports from 2026-12-19). */
+export interface AreaProfile { archive: number | null; episodes: number | null; weight: number; passages: number; concepts: [string, number][]; evidence: string[] }
 export interface Fingerprints {
   taxonomy: string;
   areas: { key: string; label: string; terms: string[]; archive: number }[];
@@ -114,6 +115,35 @@ export interface LensData { atlas: Atlas; centuries: Centuries; genealogy: Genea
 
 const loading = new Map<Lens, Promise<unknown>>();
 
+/** What the archive supports (capabilities.py): each view available or not, with the reason. */
+export interface Capabilities {
+  version: string;
+  views: Record<string, { available: boolean; reason?: string }>;
+  features: Record<string, { available: boolean; count?: number; of?: number; basis?: "sentence_gaps" | "legacy_export" | "no_pairs"; pairs?: number; without_gaps?: number; unknown?: number }>;
+}
+
+let capabilities: Promise<Capabilities | null> | null = null;
+
+/** The capability manifest, or null for an export made before it existed (then every view is shown). */
+export function loadCapabilities(): Promise<Capabilities | null> {
+  capabilities ??= fetch(`${dataBase()}/capabilities.json`).then(async (r) => {
+    if (!r.ok) return null;
+    const text = await r.text();
+    return /^\s*</.test(text) ? null : (JSON.parse(text) as Capabilities);
+  }).catch(() => null);
+  return capabilities;
+}
+
+/** A view's name: the archive's own (site.json view_labels) or the app's. */
+export const lensLabel = (lens: { id: Lens; label: string }, names?: Partial<Record<string, string>>) => names?.[lens.id] ?? lens.label;
+
+/** The views to offer: those the manifest marks available, or all of them without a manifest. */
+export const offered = (caps: Capabilities | null) => (caps ? LENSES.filter((l) => caps.views[l.file]?.available) : LENSES);
+
+/** The views the archive does not allow, with why. */
+export const withheld = (caps: Capabilities | null) =>
+  caps ? LENSES.filter((l) => !caps.views[l.file]?.available).map((l) => ({ ...l, reason: caps.views[l.file]?.reason ?? "not computed for this export" })) : [];
+
 /** A view's data, fetched once. Missing data is an error the view shows, not an empty picture. */
 export function loadLens<L extends Lens>(lens: L): Promise<LensData[L]> {
   if (!loading.has(lens)) {
@@ -125,6 +155,8 @@ export function loadLens<L extends Lens>(lens: L): Promise<LensData[L]> {
       const text = await r.text();
       if (/^\s*</.test(text)) throw missing("the server sent a page instead");
       const data = JSON.parse(text);
+      // A view the archive does not allow carries the reason instead of a result (views/common.py).
+      if (data.unavailable) throw new Error(`This view is not available for this archive: ${data.unavailable.reason}.`);
       return lens === "table" ? currentStances(data) : data;
     });
     // A failed load is not kept, so the view can try again once the file is there.

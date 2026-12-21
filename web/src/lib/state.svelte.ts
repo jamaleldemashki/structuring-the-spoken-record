@@ -621,7 +621,12 @@ class AppState {
     const all = [...ids, ...topics.map((t) => t.id)];
     // The question's own words that named nothing ("soul", "free will") also count, as words.
     const terms = [...new Set(parsed.rest.flatMap((r) => r.split(" ")).filter((w) => w.length > 2))];
-    this.question = { ...this.question, topics, status: "done", evidence: rankEvidence(this.idx!, all, this.vp, q, index.passages, 6, terms) };
+    // Only the names typed as the archive spells them lead; a typo forgiven and the topics found by
+    // meaning are one signal among the others (ask.ts, RankOptions).
+    const tier = parsed.names.filter((n) => !n.fuzzy).map((n) => n.entity.id);
+    const phrases = parsed.rest.filter((r) => r.includes(" "));
+    this.question = { ...this.question, topics, status: "done",
+      evidence: rankEvidence(this.idx!, all, this.vp, q, index.passages, 6, terms, { tier, phrases, claims: this.ds?.claims }) };
     this.#show(all);
   }
 

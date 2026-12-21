@@ -5,8 +5,9 @@ export type Evidence = "none" | "thin" | "ok";
 
 export const evidenceOf = (a: AreaProfile, thin: number): Evidence => (a.passages === 0 ? "none" : a.passages < thin ? "thin" : "ok");
 
-/** The log2 ratio against the basis. No evidence sits on the baseline, so it never looks like a low score. */
-export const score = (a: AreaProfile, basis: Basis) => (a.passages === 0 ? 0 : a[basis]);
+/** The log2 ratio against the basis. No evidence sits on the baseline, so it never looks like a low score;
+ *  nor does an area with nothing to compare with (null). */
+export const score = (a: AreaProfile, basis: Basis) => (a.passages === 0 ? 0 : a[basis] ?? 0);
 
 export const profile = (data: Fingerprints, id: string, basis: Basis) => data.people[id].areas.map((a) => score(a, basis));
 

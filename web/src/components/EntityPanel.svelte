@@ -110,8 +110,17 @@
   function predicate(ed: Edge): string {
     if (ed.kind === "co_discussed") return "discussed with";
     const label = ed.source === id ? ed.label : ed.inverse_label ?? `${ed.label} (by)`;
+    if (ed.experimental) return `${label} (experimental)`;
     return ed.status === "nli_supported" ? `${label} ✓` : label;
   }
+  // Claims the podcast attributes to this topic, inside the filters (exports with the discourse step).
+  const FIRST_CLAIMS = 4;
+  let allClaims = $state(false);
+  const claims = $derived((app.ds?.claims ?? []).filter((c) => c.source === id && app.vp.has(c.passage_id)));
+  const STANCE: Record<string, string> = { holds: "holds", does_not_hold: "denies", agrees: "agrees", disagrees: "disagrees", accepts: "accepts", rejects: "rejects" };
+  const FAMILY: Record<string, string> = { attributed_causation: "what causes what", necessary_condition: "what is needed for what", proposition_stance: "a proposition" };
+  const claimSpan = (c: { proposition_span: [number, number] | null }) => (c.proposition_span ? [{ start: c.proposition_span[0], end: c.proposition_span[1] }] : []);
+  const claimSentence = (c: { sentence: [number, number] | null }) => (c.sentence ? { start: c.sentence[0], end: c.sentence[1] } : null);
   const linkText = $derived(e.qid ? null : e.link_status === "ambiguous" ? "Wikidata: several candidates, not linked" : null);
   /** "a giraffe", "an animal". */
   const article = (noun: string) => (/^[aeiou]/i.test(noun) ? "an" : "a");
@@ -195,6 +204,18 @@
         </div>
       {/each}
     {/each}
+    {#if claims.length}
+      <h3 class="section-title">Claims the podcast attributes</h3>
+      <p class="note also">Positions in the words of the sentence, read by rules and unreviewed. A condition said to be needed is never read as enough.</p>
+      {#each allClaims ? claims : claims.slice(0, FIRST_CLAIMS) as c (c.id)}
+        {@const other = c.other ? idx.entity.get(c.other) : undefined}
+        <p class="claim"><span class="rel">{STANCE[c.stance] ?? c.stance}{#if other}{" "}with <button class="linkish" onclick={() => app.follow(() => app.selectEntity(other.id))}>{other.label}</button>{/if}</span> <span class="kind">{FAMILY[c.family] ?? c.family}{c.qualifications.length ? ` · qualified: ${c.qualifications.join(", ")}` : ""}</span></p>
+        <Quote passageId={c.passage_id} ranges={claimSpan(c)} sentence={claimSentence(c)} />
+      {/each}
+      {#if claims.length > FIRST_CLAIMS}
+        <button class="linkish more" onclick={() => (allClaims = !allClaims)}>{allClaims ? `Show the first ${FIRST_CLAIMS}` : `Show all ${claims.length}`}</button>
+      {/if}
+    {/if}
     {#if together.length}
       <h3 class="section-title">Discussed together</h3>
       {#each together as ed (ed.id)}
@@ -207,7 +228,7 @@
     {#if weakHere}
       <p class="note also">{plural(weakHere, "more topic")} {weakHere === 1 ? "is" : "are"} named with it only once, several sentences apart. Include weak associations in the filters to list {weakHere === 1 ? "it" : "them"}.</p>
     {/if}
-    {#if !partners}<p class="empty">No connections inside the current filters.</p>{/if}
+    {#if !partners && !claims.length}<p class="empty">No connections inside the current filters.</p>{/if}
   </div>
 {/if}
 
@@ -242,6 +263,8 @@
   .more { display: block; padding: 4px 0; }
   .conn { display: flex; flex-direction: column; gap: 1px; }
   .conn .section-title { margin: 10px 0 4px; }
+  .claim { margin: 10px 0 0; font-size: 13px; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+  .claim .kind { color: var(--ink-3); font-size: 12px; }
   /* Two columns: the predicate, then the other topic. */
   .conn > button:not(.more) { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); align-items: baseline; gap: 10px; border: 0; background: none; padding: 5px 6px; border-radius: 6px;
     cursor: pointer; text-align: left; width: 100%; font: inherit; color: inherit; }

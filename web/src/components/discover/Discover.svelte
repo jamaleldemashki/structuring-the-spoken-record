@@ -1,7 +1,7 @@
 <script lang="ts">
   // The analytical views: one page, one view at a time, each fetched when first opened.
   import { app } from "../../lib/state.svelte.ts";
-  import { LENSES, loadLens, type Lens, type LensData } from "../../lib/discover/data.ts";
+  import { LENSES, lensLabel, loadCapabilities, loadLens, offered, withheld, type Capabilities, type Lens, type LensData } from "../../lib/discover/data.ts";
   import { rise } from "../../lib/motion.ts";
   import Tip from "./Tip.svelte";
   import Info from "./Info.svelte";
@@ -12,6 +12,14 @@
   import Fingerprints from "./Fingerprints.svelte";
   import ConceptsInTime from "./ConceptsInTime.svelte";
   import Table from "./Table.svelte";
+
+  // Only the views this archive supports are offered (capabilities.json); without a manifest, all of them.
+  let caps = $state.raw<Capabilities | null | undefined>(undefined);
+  loadCapabilities().then((c) => (caps = c));
+  const lenses = $derived(caps === undefined ? LENSES : offered(caps));
+  const missing = $derived(caps ? withheld(caps) : []);
+  // An address that names a view this archive does not have opens the first one it does have.
+  $effect(() => { if (caps && lenses.length && !lenses.some((l) => l.id === app.lens)) app.discover(lenses[0].id); });
 
   let loaded = $state.raw<{ lens: Lens; data: LensData[Lens] } | null>(null);
   let error = $state<string | null>(null);
@@ -33,7 +41,10 @@
        of the views with a fixed layout. -->
   <div class="masthead">
     <nav class="lenses" aria-label="Views" bind:this={tabs}>
-      {#each LENSES as l}<button data-lens={l.id} aria-current={app.lens === l.id ? "page" : undefined} onclick={() => app.discover(l.id)}>{l.label}</button>{/each}
+      {#each lenses as l}<button data-lens={l.id} aria-current={app.lens === l.id ? "page" : undefined} onclick={() => app.discover(l.id)}>{lensLabel(l, app.ds?.site.view_labels)}</button>{/each}
+      {#if missing.length && lenses.length}
+        <span class="withheld" title={missing.map((m) => `${lensLabel(m, app.ds?.site.view_labels)}: ${m.reason}`).join("\n")}>{missing.length} not available for this archive</span>
+      {/if}
     </nav>
     <span class="aside">
       {#if ready && lensHead.claim}
@@ -45,7 +56,12 @@
       {/if}
     </span>
   </div>
-  {#if error}<p class="state">{error}</p>
+  {#if caps && !lenses.length}
+    <div class="state none">
+      <p>None of the views can be drawn for this archive.</p>
+      <ul>{#each missing as m}<li><b>{lensLabel(m, app.ds?.site.view_labels)}</b>: {m.reason}</li>{/each}</ul>
+    </div>
+  {:else if error}<p class="state">{error}</p>
   {:else if !ready}<p class="state">Loading…</p>
   {:else}
     {#key ready.lens}
@@ -81,6 +97,8 @@
   .lede { font-family: var(--font-read); font-size: 15px; line-height: 1.5; color: var(--ink); margin: 0 0 14px !important; }
   .lens { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
   .state { color: var(--ink-3); padding: 24px; }
+  .none ul { margin: 8px 0 0; padding-left: 18px; line-height: 1.6; }
+  .withheld { align-self: center; font: 12.5px var(--font-ui); color: var(--ink-3); white-space: nowrap; cursor: help; }
   @media (max-width: 900px) {
     .masthead { flex-wrap: wrap; border-bottom: 0; }
     .lenses { flex-basis: 100%; border-bottom: 1px solid var(--line); }

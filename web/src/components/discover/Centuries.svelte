@@ -6,7 +6,7 @@
   import { onMount } from "svelte";
   import { app } from "../../lib/state.svelte.ts";
   import type { Centuries } from "../../lib/discover/data.ts";
-  import { axisRange, labelRows, partners, readableThreshold, riseArc } from "../../lib/discover/centuries.ts";
+  import { axisRange, labelRows, pairKey, partners, readableThreshold, riseArc, weakPairs } from "../../lib/discover/centuries.ts";
   import { textWidth } from "../../lib/discover/layout.ts";
   import { label, life, mentions, open, portrait } from "../../lib/discover/names.ts";
   import { reducedMotion } from "../../lib/motion.ts";
@@ -85,7 +85,12 @@
     const gaps = data.together.map((t) => Math.abs((mid.get(t.a) ?? 0) - (mid.get(t.b) ?? 0))).sort((x, y) => x - y);
     return { far: gaps.length ? Math.round((100 * gaps.filter((g) => g > 500).length) / gaps.length) : 0, median: gaps.length ? Math.round(gaps[Math.floor(gaps.length / 2)]) : 0 };
   });
-  const pairs = $derived(person ? data.together.filter((t) => t.a === person || t.b === person) : data.together.filter((t) => t.n >= min));
+  // A person's own arcs leave out the weak pairs, as normal exploration does, unless the filters include them.
+  const weak = $derived(app.ds && app.idx && !app.filters?.weak
+    ? weakPairs(app.ds.edges, (p) => app.idx!.passage.get(p)?.episode_id, app.ds.site.contextual) : new Set<string>());
+  const pairs = $derived(person ? data.together.filter((t) => (t.a === person || t.b === person) && !weak.has(pairKey(t.a, t.b)))
+    : data.together.filter((t) => t.n >= min));
+  const leftOut = $derived(person ? data.together.filter((t) => (t.a === person || t.b === person) && weak.has(pairKey(t.a, t.b))).length : 0);
   const saids = $derived(data.said.map((s, i) => ({ s, i })).filter(({ s }) => byId.has(s.a) && byId.has(s.b) && (!person || s.a === person || s.b === person)));
   const weight = $derived.by(() => {
     const w = new Map<string, number>();
@@ -219,8 +224,8 @@
   summary="Every person with known dates, placed by when they lived. An arc joins two people the podcast discusses in the same passages, or, in the second mode, two between whom it states a relation; the higher the arc, the further apart they lived. Zoom into a century to tell its people apart; click an arc for the passages.">
   {#snippet info()}
     <h4>Placement</h4><p>Each person with a lifetime from Wikidata, at the middle of their life. The axis gives crowded centuries more room; its ticks are at true years. A person far before or after everyone else stands at the end of the axis behind a break (//).</p>
-    <h4>Named together</h4><p>Two people named in the same passages; the arc's width grows with the number of passages. Statistical, not a statement of the podcast. The first view shows the strongest pairs, at most 40.</p>
-    <h4>Said in the podcast</h4><p>Relations the podcast states between them, checked against the passage (NLI).</p>
+    <h4>Named together</h4><p>Two people named in the same passages; the arc's width grows with the number of passages. Statistical, not a statement of the podcast. The first view shows the strongest pairs, at most 40. One person's arcs leave out the pairs named only once, several sentences apart, unless the filters include weak associations.</p>
+    <h4>Said in the podcast</h4><p>Relations the podcast states between them, checked against the passage (NLI) and after the merge against both lifetimes and what the sentence does (a comparison or an example states nothing).</p>
     <h4>Reading it</h4><p>Scroll or pinch to zoom into a century, drag to move, double click to zoom in, 0 for the whole axis. The strip below shows where you are.</p>
     <h4>Not shown</h4><p>{data.undated} people without known dates.</p>
   {/snippet}
@@ -324,7 +329,7 @@
       <p class="sub">Said in the podcast · <span class="lens-num">{apart(s.a, s.b)}</span> years apart</p>
       <Evidence passages={s.evidence} mark={[s.a, s.b]} />
     {:else if person}
-      {@const list = partners(data, person)}
+      {@const list = partners(data, person, weak)}
       <div class="who">
         {#if portrait(person)}<img src={portrait(person)} alt="" />{/if}
         <div><h2><button class="name" onclick={() => open(person)}>{label(person)}</button></h2><p class="sub">{life(person)}</p></div>
@@ -336,6 +341,7 @@
             <i class="bar" style:width="{Math.round(6 + (50 * t.n) / list[0].t.n)}px"></i>{label(other)}<small>{t.n} · {apart(person, other)} yrs</small>
           </button>
         {:else}<p class="empty">Named with no one else who has known dates.</p>{/each}
+        {#if leftOut}<p class="sub">{leftOut} more named once, several sentences apart, are left out; “Include weak associations” in the filters shows them.</p>{/if}
       {:else}
         <h3>Said</h3>
         {#each saids as { s, i } (i)}<button class="lens-row" onclick={() => (chosen = { kind: "said", i })}>{label(s.a)} <b class:against={s.kind === "against"}>{s.label}</b> {label(s.b)}</button>

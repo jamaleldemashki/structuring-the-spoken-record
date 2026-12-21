@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { AtlasGraph, connect, weight } from "./discover/atlas.ts";
-import type { Atlas, AtlasNode, ConceptsInTime, Genealogy } from "./discover/data.ts";
+import type { Atlas, AtlasNode, Centuries, ConceptsInTime, Genealogy } from "./discover/data.ts";
+import type { Edge } from "./types.ts";
 import { alike, cosine, evidenceOf, radius, score } from "./discover/fingerprints.ts";
 import { family } from "./discover/genealogy.ts";
 import { freeLabels, swarm } from "./discover/layout.ts";
@@ -92,6 +93,20 @@ test("axis range leaves a far outlier out and keeps a close end", async () => {
   assert.deepEqual(axisRange([-583, -500, 1200, 1250, 1300]), [-583, 1300]);
 });
 
+test("a person's arcs leave out the weak pairs, as normal exploration does", async () => {
+  const { partners, weakPairs } = await import("./discover/centuries.ts");
+  const co = (id: string, source: string, target: string, evidence: string[], gaps: number[] | undefined) =>
+    ({ id, kind: "co_discussed", source, target, count: evidence.length, pmi: 1, evidence, gaps }) as Edge;
+  const edges = [co("c1", "a", "b", ["p1"], [3]), co("c2", "a", "c", ["p1"], [0]), co("c3", "a", "d", ["p1", "p2"], [4, 5]), co("c4", "e", "a", ["p1"], undefined)];
+  const weak = weakPairs(edges, () => "e1");
+  // One passage several sentences apart is weak; one sentence, two passages or no gaps at all are not.
+  assert.deepEqual([...weak], ["a|b"]);
+  const data = { people: [], said: [], undated: 0, settings: { min_shared_passages: 1, against: [] },
+    together: [{ a: "a", b: "b", n: 1, pmi: 1, evidence: [] }, { a: "a", b: "c", n: 1, pmi: 1, evidence: [] }] } as unknown as Centuries;
+  assert.deepEqual(partners(data, "a", weak).map((x) => x.other), ["c"]);
+  assert.deepEqual(partners(data, "a").map((x) => x.other).sort(), ["b", "c"], "without the set, every pair");
+});
+
 test("readable threshold is the smallest that leaves few pairs", async () => {
   const { readableThreshold } = await import("./discover/centuries.ts");
   assert.equal(readableThreshold([1, 1, 1, 2, 2, 5], 3), 2);
@@ -127,4 +142,31 @@ test("a period test is judged by its q-values when the data has them", async () 
   assert.equal(outcome({ ...base, p: 0.01, control: 0.01, q: 0.01, control_q: 0.3 }), "general");
   assert.equal(outcome({ ...base, p: 0.01, control: null, q: 0.01, control_q: null }), "differs");
   assert.equal(outcome({ ...base, p: 0.01, control: 0.01 }), "beyond", "older data: the p-values");
+});
+
+test("only the views the capability manifest allows are offered, all without a manifest", async () => {
+  const { LENSES, offered, withheld } = await import("./discover/data.ts");
+  assert.deepEqual(offered(null), LENSES);
+  assert.deepEqual(withheld(null), []);
+  const caps = { version: "capabilities/1", features: {},
+    views: { atlas: { available: false, reason: "too few concepts for a map" }, centuries: { available: true },
+             genealogy: { available: true }, fingerprints: { available: true }, "concepts-in-time": { available: true } } };
+  assert.deepEqual(offered(caps).map((l) => l.id), ["centuries", "genealogy", "fingerprints", "time"]);
+  assert.deepEqual(withheld(caps).map((l) => [l.id, l.reason]),
+    [["atlas", "too few concepts for a map"], ["table", "not computed for this export"]]);
+});
+
+test("an area with nothing to compare with sits on the baseline", async () => {
+  const { score } = await import("./discover/fingerprints.ts");
+  const area = { archive: null, episodes: 0.5, weight: 1, passages: 3, concepts: [], evidence: [] };
+  assert.equal(score(area, "archive"), 0);
+  assert.equal(score(area, "episodes"), 0.5);
+});
+
+test("a view keeps the app's name unless the archive names it", async () => {
+  const { LENSES, lensLabel } = await import("./discover/data.ts");
+  const table = LENSES.find((l) => l.id === "table")!;
+  assert.equal(lensLabel(table), "Philosophers' Table");
+  assert.equal(lensLabel(table, { table: "Guests' Table" }), "Guests' Table");
+  assert.equal(lensLabel(LENSES[0], { table: "Guests' Table" }), LENSES[0].label);
 });

@@ -5,7 +5,8 @@
   import PlayButton from "./PlayButton.svelte";
   import { follower, runs, timedWords, wordAt } from "../lib/follow.ts";
 
-  let { passageId, ranges, showSource = true, radius = 120 }: { passageId: string; ranges: { start: number; end: number }[]; showSource?: boolean; radius?: number } = $props();
+  // ``sentence``: the sentence that says it, as a range of the passage text (the evidence's quote).
+  let { passageId, ranges, showSource = true, radius = 120, sentence = null }: { passageId: string; ranges: { start: number; end: number }[]; showSource?: boolean; radius?: number; sentence?: { start: number; end: number } | null } = $props();
 
   const passage = $derived(app.idx!.passage.get(passageId)!);
   const episode = $derived(app.idx!.episode.get(passage.episode_id)!);
@@ -23,8 +24,8 @@
     let pos = 0;
     return found.sort((a, b) => a.start - b.start || b.end - a.end).filter((n) => n.start >= pos && ((pos = n.end), true));
   });
-  const excerpt = $derived(passage.text ? highlight(passage.text, ranges, radius, names) : []);
-  const parts = $derived(full && passage.text ? highlight(passage.text, ranges, Infinity, names) : excerpt);
+  const excerpt = $derived(passage.text ? highlight(passage.text, ranges, sentence ? Math.min(radius, 60) : radius, names, sentence) : []);
+  const parts = $derived(full && passage.text ? highlight(passage.text, ranges, Infinity, names, sentence) : excerpt);
   const cut = $derived(excerpt.length > 0 && (excerpt[0].text.startsWith("…") || excerpt.at(-1)!.text.endsWith("…")));
 
   // While this passage is played, the whole passage is shown and the spoken word is marked,
@@ -53,7 +54,7 @@
   {#if playing}
     <p class="following">{#each runs(passage.text!, marked, words) as r}{#if r.id === MARK}<mark>{#each r.pieces as x}{@render word(x)}{/each}</mark>{:else if r.id}{@const id = r.id}<a class="name" href="#/map?open={id}" onclick={(ev) => follow_(ev, id)}>{#if markedNames.has(id)}<mark>{#each r.pieces as x}{@render word(x)}{/each}</mark>{:else}{#each r.pieces as x}{@render word(x)}{/each}{/if}</a>{:else}{#each r.pieces as x}{@render word(x)}{/each}{/if}{/each}</p>
   {:else if parts.length}
-    <p>{#each parts as part}{#if part.id}{@const id = part.id}<a class="name" href="#/map?open={id}" onclick={(ev) => follow_(ev, id)}>{#if part.mark}<mark>{part.text}</mark>{:else}{part.text}{/if}</a>{:else if part.mark}<mark>{part.text}</mark>{:else}{part.text}{/if}{/each}</p>
+    <p>{#each parts as part}<span class:said={part.said}>{#if part.id}{@const id = part.id}<a class="name" href="#/map?open={id}" onclick={(ev) => follow_(ev, id)}>{#if part.mark}<mark>{part.text}</mark>{:else}{part.text}{/if}</a>{:else if part.mark}<mark>{part.text}</mark>{:else}{part.text}{/if}</span>{/each}</p>
   {:else}
     <p class="empty">Transcript text is not included in this export.</p>
   {/if}
@@ -79,6 +80,8 @@
   /* The same as names in the transcript. */
   .name { color: inherit; text-decoration: underline; text-decoration-color: var(--ink-3); text-underline-offset: 3px; }
   .name:hover { background: var(--mark); }
+  /* The sentence that says it: a quiet underlay, so the two names stay the marks. */
+  .said { background: var(--surface-2); box-decoration-break: clone; -webkit-box-decoration-break: clone; }
   .quote { border-top: 1px solid var(--line); padding: 12px 0; display: flex; flex-direction: column; gap: 6px; }
   .source { max-width: 100%; }
   p { font-family: var(--font-read); font-size: 15.5px; line-height: 1.6; margin: 0; }

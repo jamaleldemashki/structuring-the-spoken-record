@@ -478,9 +478,15 @@ test("evidence mentioning more of the asked items comes first, then the closest 
   const q = Float32Array.from([0, 1]);
   // p2 is closer in meaning than p3, but it is the passage right after p1 in the same episode, so it waits.
   assert.deepEqual(rankEvidence(idx, ["aq", "ar"], all, q, passages).map((e) => e.passageId), ["p1", "p3", "p2"]);
-  assert.deepEqual(rankEvidence(idx, ["soul"], all, q, passages).map((e) => e.passageId), ["p2", "p3"]);
+  // A passage that names none of the asked items is not left out when it is close in meaning; it comes after.
+  assert.deepEqual(rankEvidence(idx, ["soul"], all, q, passages).map((e) => e.passageId), ["p2", "p3", "p1"]);
   assert.deepEqual(rankEvidence(idx, [], all, q, passages).map((e) => e.passageId), ["p2", "p3", "p1"], "no names: meaning alone");
   assert.deepEqual(rankEvidence(idx, [], all, null, null), [], "no names and no model: nothing to rank by");
+  // Only a name typed as the archive spells it leads. A topic found by meaning is one signal among the
+  // others: here the passage closest in meaning comes before the one that only names that topic.
+  assert.deepEqual(rankEvidence(idx, ["soul"], all, q, passages, 6, [], { tier: [] }).map((e) => e.passageId)[0], "p2");
+  assert.deepEqual(rankEvidence(idx, ["aq"], all, Float32Array.from([0, 1]), passages, 6, [], { tier: [] })
+    .map((e) => e.passageId), ["p2", "p3", "p1"], "a misread name does not outrank what is close in meaning");
   const topics = { ids: ["soul", "ar"], vectors: [vec(0, 127), vec(127, 0)] };
   assert.deepEqual(topicsByMeaning([q], topics, 0.5).map((t) => t.id), ["soul"]);
   const [v] = decodeVectors(btoa(String.fromCharCode(127, 0)), 2);
@@ -710,6 +716,19 @@ test("the passage being spoken follows the time", () => {
   assert.equal(passageAt([], 5), -1);
 });
 
+test("the sentence that says it is set apart, and the excerpt keeps all of it", () => {
+  const text = "A long opening about other matters. Anselm studied with Lanfranc at Bec. Then he left.";
+  const focus = { start: 36, end: 72 };
+  const parts = highlight(text, [{ start: 36, end: 42 }, { start: 56, end: 64 }], 5, [], focus);
+  assert.equal(parts.filter((p) => p.said).map((p) => p.text).join(""), "Anselm studied with Lanfranc at Bec.");
+  assert.deepEqual(parts.filter((p) => p.mark).map((p) => p.text), ["Anselm", "Lanfranc"]);
+  assert.ok(parts.every((p) => !p.said || (p.text !== "…" && !p.text.includes("Then"))));
+  // A radius smaller than the sentence still shows the whole sentence.
+  assert.ok(parts.map((p) => p.text).join("").includes("at Bec."));
+  // Without a sentence nothing is set apart.
+  assert.ok(highlight(text, [{ start: 36, end: 42 }], Infinity).every((p) => !p.said));
+});
+
 test("names in an excerpt carry their topic, whether they are marked or not", () => {
   const text = "Thomas read Aristotle and Plato on the soul.";
   const parts = highlight(text, [{ start: 12, end: 21 }], Infinity, [{ start: 0, end: 6, id: "t" }, { start: 12, end: 21, id: "a" }, { start: 26, end: 31, id: "p" }]);
@@ -876,6 +895,16 @@ test("at step 0 a topic without a specific relation keeps its strongest view on,
   assert.deepEqual(applyShares([], ranked, new Map([["soul", 0]])).map((e) => e.id), ["v2"]);
   assert.deepEqual(applyShares([], ranked, new Map([["plato", 0]])).map((e) => e.id), ["s1"], "a specific relation is enough");
   assert.equal(shownOf(ranked.get("soul")!, ALONE), 0, "alone stays alone");
+  // An experimental relation between ideas is no ordinary assertion: drawn only from step 1, never
+  // an anchor, and it does not take the place of an item's view on.
+  const idea = { ...rel("x1", "virtue", "soul", "causes", 9), experimental: true } as Edge;
+  const withIdea = [...links, idea];
+  assert.ok(!drawnLinks(withIdea, 0).some((e) => e.id === "x1"));
+  assert.deepEqual(drawnLinks(withIdea, 0).map((e) => e.id).sort(), ["s1", "v2", "v3", "v4"], "the anchors stay as they were");
+  assert.ok(drawnLinks(withIdea, 0.1).some((e) => e.id === "x1" && !(e.kind === "relation" && e.anchor)));
+  const ideaRanked = rankPartners(withIdea);
+  assert.deepEqual(applyShares([], ideaRanked, new Map([["virtue", 0]])).map((e) => e.id), ["v4"]);
+  assert.deepEqual(applyShares([], rankPartners([idea]), new Map([["virtue", 0]])), [], "alone an experimental relation is not shown at step 0");
 });
 
 test("answer passages fuse their signals, say why they were chosen, and vary by episode", async () => {
@@ -902,4 +931,14 @@ test("answer passages fuse their signals, say why they were chosen, and vary by 
   // The question's own word counts for a passage that names only one asked item.
   const soul = rankEvidence(idx, ["ar"], all, null, null, 6, ["soul"]).find((e) => e.passageId === "q2");
   assert.deepEqual(soul?.reasons?.map((r) => r.text), ["uses “soul”"]);
+  // A phrase of several words is matched as a phrase, and a claim about the asked items counts.
+  const phrased = rankEvidence(idx, ["ar"], all, null, null, 6, [], { phrases: ["aquinas and aristotle"] });
+  assert.equal(phrased[0].passageId, "q0");
+  assert.ok(phrased[0].reasons!.some((r) => r.text === "uses “aquinas and aristotle”"));
+  const claims = [{ id: "cl1", family: "proposition_stance", form: "agrees_that", source: "ar", narrator: false, stance: "agrees",
+    other: null, passage_id: "q3", sentence: null, proposition: "the soul is a form", proposition_span: null, slots: {},
+    polarity: "positive", qualifications: [], concept_relation: null }] as NonNullable<Dataset["claims"]>;
+  const withClaim = rankEvidence(idx, ["ar"], all, null, null, 6, [], { claims });
+  assert.equal(withClaim[0].passageId, "q3");
+  assert.equal(withClaim[0].reasons![0].text, "holds a claim: ar agrees: “the soul is a form”");
 });

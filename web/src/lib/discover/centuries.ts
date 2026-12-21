@@ -1,4 +1,24 @@
 import type { Centuries } from "./data.ts";
+import { contextOf, DEFAULT_CONTEXTUAL } from "../strength.ts";
+import type { ContextualPolicy, Edge } from "../types.ts";
+
+/** The key of a pair, the same either way round. */
+export const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+
+/**
+ * The "discussed together" pairs whose evidence is weak: one passage, several sentences apart
+ * (strength.ts, `qualify`). The view leaves them out of a person's arcs as normal exploration
+ * does, unless the filters include weak pairs. Data without sentence gaps has none.
+ */
+export function weakPairs(edges: Edge[], episodeOf: (passage: string) => string | undefined,
+                          policy: ContextualPolicy = DEFAULT_CONTEXTUAL): Set<string> {
+  const out = new Set<string>();
+  for (const ed of edges) {
+    if (ed.kind !== "co_discussed") continue;
+    if (contextOf(ed, episodeOf, undefined, policy).evidenceClass === "weak") out.add(pairKey(ed.source, ed.target));
+  }
+  return out;
+}
 
 /** An arc between two places on the axis, above (together) or below (said) the line. */
 export function arc(x1: number, x2: number, base: number, up: boolean, room: number): string {
@@ -14,9 +34,10 @@ export function shown(data: Centuries, min: number) {
   return { pairs, people: data.people.filter((p) => ids.has(p.id)) };
 }
 
-/** A person's partners, most passages first. */
-export function partners(data: Centuries, id: string) {
-  return data.together.filter((t) => t.a === id || t.b === id).map((t) => ({ t, other: t.a === id ? t.b : t.a })).sort((x, y) => y.t.n - x.t.n);
+/** A person's partners, most passages first, without the pairs in `leave` (weakPairs). */
+export function partners(data: Centuries, id: string, leave: Set<string> = new Set()) {
+  return data.together.filter((t) => (t.a === id || t.b === id) && !leave.has(pairKey(t.a, t.b)))
+    .map((t) => ({ t, other: t.a === id ? t.b : t.a })).sort((x, y) => y.t.n - x.t.n);
 }
 
 /**

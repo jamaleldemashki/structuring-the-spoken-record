@@ -8,7 +8,7 @@
 // word that is not in the archive ("mind") can still lead to one that is ("intellect").
 // The whole question is then compared with the passages to put the best evidence first.
 // Nothing is generated: the answer is the items, their links and the passages.
-import type { Dataset, Entity, Index } from "./types.ts";
+import type { Claim, Dataset, Entity, Index } from "./types.ts";
 
 export interface NameHit {
   entity: Entity;
@@ -156,7 +156,7 @@ export function topicsByMeaning(vectors: Float32Array[], topics: { ids: string[]
 }
 
 /** Why a passage was chosen for an answer: each signal it scored on, in words a reader can check. */
-export type ReasonKind = "relation" | "near" | "words" | "meaning";
+export type ReasonKind = "relation" | "near" | "words" | "meaning" | "claim" | "items";
 export interface Reason { kind: ReasonKind; text: string }
 
 export interface Evidence {
@@ -170,7 +170,7 @@ export interface Evidence {
 
 /** How the signals are fused (reciprocal rank fusion, Cormack et al. 2009) and how varied the list is. */
 export const RANKING = {
-  version: "names-tier/rrf-relation-near-words-meaning/diverse/1",
+  version: "typed-names-tier/rrf-relation-near-words-claims-items-meaning/meaning-pool/diverse/2",
   k: 60,
   /** At most this many passages of one episode, and none next to one already chosen. */
   perEpisode: 2,
@@ -180,40 +180,81 @@ export const RANKING = {
   meaningRank: 10,
   /** Without asked items, the question's words are looked for in this many passages closest in meaning. */
   wordsWithout: 300,
+  /** With a question vector, this many passages closest in meaning are candidates as well, whatever
+   *  they name: a name read wrongly from the question does not shut out what answers it. */
+  meaningPool: 200,
 };
 
-/** Words of a passage, for matching the question's own words: "soul" finds "souls". */
-function termHits(text: string, terms: string[]): Map<string, number> {
+/** What else ranking can use (rankEvidence). */
+export interface RankOptions {
+  /** The items the reader named, as spelled in the archive: passages naming more of them come
+   *  first. A name read with a typo forgiven, or a topic found by meaning, is one signal among the
+   *  others instead. Without it every asked item counts here, as before. */
+  tier?: string[];
+  /** The question's phrases of several words that named nothing ("divine illumination"), matched as phrases. */
+  phrases?: string[];
+  /** The claims of the archive (claims.json): a passage with a claim about the asked items. */
+  claims?: Claim[];
+}
+
+/** Words of a passage, for matching the question's own words: "soul" finds "souls". A phrase of
+ *  several words is found when its words come in a row, the last one with a plural ending allowed. */
+function termHits(text: string, terms: string[], phrases: string[] = []): Map<string, number> {
   const out = new Map<string, number>();
-  if (!terms.length) return out;
-  for (const w of words(text)) {
+  if (!terms.length && !phrases.length) return out;
+  const ws = words(text);
+  for (const w of ws) {
     for (const t of terms) if (w === t || (w.startsWith(t) && w.length <= t.length + 2)) out.set(t, (out.get(t) ?? 0) + 1);
+  }
+  for (const phrase of phrases) {
+    const parts = phrase.split(" "), last = parts.length - 1;
+    for (let i = 0; i + last < ws.length; i++) {
+      if (parts.every((p, j) => ws[i + j] === p || (j === last && ws[i + j].startsWith(p) && ws[i + j].length <= p.length + 2)))
+        out.set(phrase, (out.get(phrase) ?? 0) + 1);
+    }
   }
   return out;
 }
 
 /**
- * Passages for an answer. The ones naming more of the asked items come first: one item more
- * counts for more than anything else. Within that, four signals are ranked on their own and
+ * Passages for an answer. The candidates are combined before ranking: the passages naming an asked
+ * item, and, with a question vector, the RANKING.meaningPool passages closest in meaning whatever
+ * they name. The ones naming more of the items the reader typed (``options.tier``) come first: one
+ * item more counts for more than anything else. Within that, six signals are ranked on their own and
  * fused by reciprocal rank (RANKING.k): a relation between two asked items stated in the passage;
  * two asked items named in one or adjacent sentences (the pipeline's sentence gaps); the question's
- * other words, weighted by how rare they are among the candidates; and closeness in meaning to the
- * question. A signal a passage lacks adds nothing, and no score is shown as a probability. The
+ * other words and phrases, weighted by how rare they are among the candidates; a claim the podcast
+ * attributes about the asked items; asked items outside the tier (a typo forgiven, a topic found by
+ * meaning); and closeness in meaning to the question. A signal a passage lacks adds nothing, and no
+ * score is shown as a probability. The
  * list is then made varied: at most RANKING.perEpisode passages of an episode, none next to one
  * already chosen, none nearly the same in meaning; such passages come only when nothing else is
  * left. Without a question vector (the model could not load) meaning is left out. With no items,
  * every passage that names something is a candidate.
  */
 export function rankEvidence(idx: Index, ids: string[], visible: Set<string>, question: Float32Array | null,
-  passages: Map<string, Int8Array> | null, n = 6, terms: string[] = []): Evidence[] {
+  passages: Map<string, Int8Array> | null, n = 6, terms: string[] = [], options: RankOptions = {}): Evidence[] {
   const wanted = new Set(ids);
-  const candidates: { pid: string; hit: string[] }[] = [];
+  const tier = new Set(options.tier ?? ids);
+  const candidates: { pid: string; hit: string[]; named: number }[] = [];
+  const add = (pid: string, inside: Set<string> | undefined) => {
+    const hit = [...(inside ?? [])].filter((id) => wanted.has(id));
+    candidates.push({ pid, hit, named: hit.filter((id) => tier.has(id)).length });
+  };
   for (const [pid, inside] of idx.passageEntities) {
     if (!visible.has(pid)) continue;
-    const hit = [...inside].filter((id) => wanted.has(id));
     // A question that names nothing is answered by meaning alone, over all passages.
-    if (!hit.length && (wanted.size || !question)) continue;
-    candidates.push({ pid, hit });
+    if (![...inside].some((id) => wanted.has(id)) && (wanted.size || !question)) continue;
+    add(pid, inside);
+  }
+  // The passages closest in meaning are candidates too, whatever they name, so they are ranked
+  // with the others instead of left out (RANKING.meaningPool).
+  if (wanted.size && question && passages) {
+    const listed = new Set(candidates.map((c) => c.pid));
+    const close = [...passages].filter(([pid]) => visible.has(pid) && !listed.has(pid))
+      .map(([pid, v]) => [pid, cosine(question, v)] as const).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, RANKING.meaningPool);
+    for (const [pid] of close) add(pid, idx.passageEntities.get(pid));
   }
   const label = (id: string) => idx.entity.get(id)?.label ?? id;
   // Relations stated between two asked items, and pairs named close together, by passage.
@@ -240,8 +281,9 @@ export function rankEvidence(idx: Index, ids: string[], visible: Set<string>, qu
   // those closest in meaning, so asking stays fast on a large archive.
   const scanned = wanted.size || !meaning.size ? candidates
     : [...candidates].sort((a, b) => (meaning.get(b.pid) ?? 0) - (meaning.get(a.pid) ?? 0)).slice(0, RANKING.wordsWithout);
-  if (terms.length) for (const { pid } of scanned) {
-    const hits = termHits(idx.passage.get(pid)?.text ?? "", terms);
+  const phrases = options.phrases ?? [];
+  if (terms.length || phrases.length) for (const { pid } of scanned) {
+    const hits = termHits(idx.passage.get(pid)?.text ?? "", terms, phrases);
     if (hits.size) { found.set(pid, hits); for (const t of hits.keys()) df.set(t, (df.get(t) ?? 0) + 1); }
   }
   const lexical = new Map<string, number>();
@@ -254,15 +296,30 @@ export function rankEvidence(idx: Index, ids: string[], visible: Set<string>, qu
     const order = [...values].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
     return new Map(order.map(([pid], i) => [pid, i + 1]));
   };
+  // Claims the podcast attributes that concern the asked items: by their source, the one they
+  // agree or disagree with, or an item named in their parts.
+  const claimed = new Map<string, { n: number; text: string }>();
+  if (options.claims && wanted.size) {
+    const listed = new Set(candidates.map((c) => c.pid));
+    for (const c of options.claims) {
+      if (!listed.has(c.passage_id)) continue;
+      const about = new Set([c.source, c.other, ...Object.values(c.slots).flatMap((s) => s.entities)].filter((x): x is string => !!x && wanted.has(x)));
+      if (!about.size || (claimed.get(c.passage_id)?.n ?? 0) >= about.size) continue;
+      claimed.set(c.passage_id, { n: about.size, text: `${c.source ? label(c.source) : "the narrator"} ${c.stance.replace("_", " ")}: “${c.proposition}”` });
+    }
+  }
   const ranks = {
     relation: rankOf(new Map([...stated].map(([p, l]) => [p, l.length]))),
     near: rankOf(new Map([...near].map(([p, x]) => [p, 2 - x.gap]))),
     words: rankOf(lexical),
+    claim: rankOf(new Map([...claimed].map(([p, x]) => [p, x.n]))),
+    // Asked items outside the tier: a name read with a typo forgiven, a topic found by meaning.
+    items: rankOf(new Map(candidates.map((c) => [c.pid, c.hit.length - c.named]))),
     meaning: rankOf(new Map([...meaning].map(([p, v]) => [p, v + 2]))),
   };
   const fused = (pid: string) => Object.values(ranks).reduce((sum, r) => sum + (r.has(pid) ? 1 / (RANKING.k + r.get(pid)!) : 0), 0);
   const order = candidates.map((c) => ({ ...c, fused: fused(c.pid) }))
-    .sort((a, b) => b.hit.length - a.hit.length || b.fused - a.fused || (meaning.get(b.pid) ?? 0) - (meaning.get(a.pid) ?? 0) || a.pid.localeCompare(b.pid));
+    .sort((a, b) => b.named - a.named || b.fused - a.fused || (meaning.get(b.pid) ?? 0) - (meaning.get(a.pid) ?? 0) || a.pid.localeCompare(b.pid));
   // A varied list: episodes, neighbours and near copies limited; the rest only if nothing else is left.
   const chosen: typeof order = [], held: typeof order = [];
   const perEpisode = new Map<string, number>();
@@ -281,6 +338,7 @@ export function rankEvidence(idx: Index, ids: string[], visible: Set<string>, qu
     const reasons: Reason[] = [];
     for (const text of stated.get(c.pid) ?? []) reasons.push({ kind: "relation", text: `states: ${text}` });
     if (near.has(c.pid)) reasons.push({ kind: "near", text: near.get(c.pid)!.text });
+    if (claimed.has(c.pid)) reasons.push({ kind: "claim", text: `holds a claim: ${claimed.get(c.pid)!.text}` });
     const hits = found.get(c.pid);
     if (hits) reasons.push({ kind: "words", text: `uses ${[...hits.keys()].map((t) => `“${t}”`).join(", ")}` });
     if ((ranks.meaning.get(c.pid) ?? Infinity) <= RANKING.meaningRank) reasons.push({ kind: "meaning", text: "among the closest in meaning to the question" });

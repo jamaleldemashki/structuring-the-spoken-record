@@ -32,6 +32,8 @@ export interface Segment {
   mark: boolean;
   /** The topic this text names, when names are linked. */
   id?: string;
+  /** Inside the sentence that says it (``focus`` of ``highlight``). */
+  said?: boolean;
 }
 
 /**
@@ -40,9 +42,11 @@ export interface Segment {
  * of the `names` (in order, not overlapping) carries that name's id, so it can become a link.
  */
 export function highlight(text: string, ranges: { start: number; end: number }[], radius = 120,
-  names: { start: number; end: number; id: string }[] = []): Segment[] {
+  names: { start: number; end: number; id: string }[] = [], focus: { start: number; end: number } | null = null): Segment[] {
   const sorted = [...ranges].sort((x, y) => x.start - y.start);
-  const first = sorted[0]?.start ?? 0, last = sorted.length ? Math.max(...sorted.map((r) => r.end)) : 0;
+  // The excerpt holds the whole sentence that says it, with the context around it.
+  const first = Math.min(sorted[0]?.start ?? focus?.start ?? 0, focus?.start ?? Infinity);
+  const last = Math.max(sorted.length ? Math.max(...sorted.map((r) => r.end)) : 0, focus?.end ?? 0);
   let a = Math.max(0, first - radius), b = Math.min(text.length, last + radius);
   if (a > 0) a = text.indexOf(" ", a) + 1 || a;
   if (b < text.length) { const cut = text.lastIndexOf(" ", b); if (cut > last) b = cut; }
@@ -51,8 +55,14 @@ export function highlight(text: string, ranges: { start: number; end: number }[]
   // Adds a stretch of text, cut where a name begins or ends.
   const add = (from: number, to: number, mark: boolean) => {
     const piece = (x: number, y: number, id?: string) => {
-      const part = text.slice(x, y);
-      out.push({ text: mark ? part : squash(part), mark, ...(id ? { id } : {}) });
+      // Cut again where the sentence that says it begins and ends.
+      const cuts = focus ? [x, ...[focus.start, focus.end].filter((c) => c > x && c < y), y] : [x, y];
+      for (let i = 0; i + 1 < cuts.length; i++) {
+        const part = text.slice(cuts[i], cuts[i + 1]);
+        if (!part) continue;
+        const said = !!focus && cuts[i] >= focus.start && cuts[i + 1] <= focus.end;
+        out.push({ text: mark ? part : squash(part), mark, ...(id ? { id } : {}), ...(said ? { said } : {}) });
+      }
     };
     let at = from;
     for (const n of names) {
@@ -71,13 +81,14 @@ export function highlight(text: string, ranges: { start: number; end: number }[]
     pos = r.end;
   }
   add(pos, b, false);
-  // The dots of a cut stay outside a name, so they don't become part of its link.
+  // The dots of a cut stay outside a name, so they don't become part of its link, and outside
+  // the sentence that says it.
   if (a > 0) {
-    if (out[0].id) out.unshift({ text: "…", mark: false });
+    if (out[0].id || out[0].said) out.unshift({ text: "…", mark: false });
     else out[0].text = "…" + out[0].text.trimStart();
   }
   if (b < text.length) {
-    if (out.at(-1)!.id) out.push({ text: "…", mark: false });
+    if (out.at(-1)!.id || out.at(-1)!.said) out.push({ text: "…", mark: false });
     else out[out.length - 1].text = out[out.length - 1].text.trimEnd() + "…";
   }
   return out.filter((s) => s.text);

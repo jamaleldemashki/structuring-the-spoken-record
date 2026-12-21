@@ -33,6 +33,8 @@ export interface Site {
   lifespan_type: EntityType | null;
   lived_presets: TimePreset[];
   search_placeholder: string;
+  /** The Discover views' names in this archive's terms (web.json site.view_labels), when given. */
+  view_labels?: Partial<Record<string, string>>;
   /** Detail level the whole map opens at, 0 to 1 in steps of 0.1 (strength.ts): step 0 specific
    *  named relations, step 1 adds "view on", later steps add "discussed together". */
   co_discussed_level?: number;
@@ -156,7 +158,44 @@ export interface RelationEdge {
   /** What the relation rests on, each part apart (web_export.support). The two scores are model
    *  outputs, not probabilities, and the app does not show them as such. Older exports lack it. */
   support?: { passages: number; episodes: number; named_passages: number; contradicted: number;
-    entailment: number | null; reverse_entailment: number | null; proposal: number };
+    entailment: number | null; reverse_entailment: number | null; proposal: number | null };
+  /** Where exactly each passage says it: the sentence and the two names (and a pronoun's name), as
+   *  ranges of the passage text, one per sentence. Exports before the discourse step lack it. */
+  quotes?: EvidenceQuote[];
+  /** A relation between two ideas read from claims the podcast attributes (web_export.claim_edges).
+   *  The views do not use it. */
+  experimental?: boolean;
+  /** Whose claims it comes from. */
+  attributed_to?: string[];
+  /** One of them is the narrator's own. */
+  narrator?: boolean;
+}
+
+export interface EvidenceQuote {
+  passage_id: string;
+  sentence: [number, number] | null;
+  ends: [number, number][];
+  time?: [number, number];
+}
+
+/** A bounded claim the podcast attributes (claims.json, web_export.claim_rows). */
+export interface Claim {
+  id: string;
+  family: "attributed_causation" | "necessary_condition" | "proposition_stance";
+  form: string;
+  /** The topic it is attributed to; null for the narrator's own. */
+  source: string | null;
+  narrator: boolean;
+  stance: "holds" | "does_not_hold" | "agrees" | "disagrees" | "accepts" | "rejects";
+  other: string | null;
+  passage_id: string;
+  sentence: [number, number] | null;
+  proposition: string;
+  proposition_span: [number, number] | null;
+  slots: Record<string, { text: string; span: [number, number] | null; entities: string[] }>;
+  polarity: string;
+  qualifications: string[];
+  concept_relation: string | null;
 }
 
 export interface CoEdge {
@@ -218,6 +257,8 @@ export interface Dataset {
   edges: Edge[];
   related: Related[];
   summary: Summary;
+  /** Exports with the discourse step only. */
+  claims?: Claim[];
 }
 
 /** Lookup tables built once after loading. */

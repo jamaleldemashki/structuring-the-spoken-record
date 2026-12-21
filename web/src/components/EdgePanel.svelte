@@ -37,17 +37,32 @@
   // How much a relation rests on, in counts a reader can check in the passages below.
   const basis = $derived.by(() => {
     if (edge.kind !== "relation" || !edge.support) return "";
+    if (edge.experimental) return `Read from ${plural(edge.support.passages, "passage")} in ${plural(edge.support.episodes, "episode")}.`;
     const s = edge.support, pronoun = s.passages - s.named_passages;
     return [`Found in ${plural(s.passages, "passage")} from ${plural(s.episodes, "episode")} of the whole archive.`,
       pronoun ? `In ${pronoun} of them one of the two is named only by a pronoun.` : "",
       s.contradicted ? `In ${plural(s.contradicted, "other passage")} the second model read the opposite.` : ""].filter(Boolean).join(" ");
   });
+  // Whose claim a relation between two ideas is, in the words of the panel.
+  const whose = $derived(edge.kind === "relation" && edge.experimental
+    ? [...(edge.attributed_to ?? []).map((t) => idx.entity.get(t)?.label).filter(Boolean), ...(edge.narrator ? ["the narrator"] : [])].join(", ")
+    : "");
   const source = $derived(edge.kind === "co_discussed"
     ? context.join(" ")
+    : edge.kind === "relation" && edge.experimental
+      ? `A relation between two ideas, as ${whose || "someone"} puts it in the podcast: their position, not a fact about the ideas. Read from the sentence by rules and checked by a second model. Experimental and unreviewed; the views do not use it.`
     : edge.status === "nli_supported"
       ? "Extracted from the transcript and checked against the passage by a second model. Still unreviewed."
       : "Extracted from the transcript by a model. Not yet checked.");
-  const ranges = (p: string) => [...a.occurrences, ...b.occurrences].filter((o) => o.passage_id === p);
+  // With the exact quote (exports with the discourse step), the two names of that sentence and the
+  // sentence itself; otherwise every mention of the two in the passage.
+  const quoteOf = (p: string) => (edge.kind === "relation" ? edge.quotes?.find((q) => q.passage_id === p) : undefined);
+  const ranges = (p: string) => {
+    const q = quoteOf(p);
+    if (q && q.ends.length) return q.ends.map(([start, end]) => ({ start, end }));
+    return [...a.occurrences, ...b.occurrences].filter((o) => o.passage_id === p);
+  };
+  const sentenceOf = (p: string) => { const s = quoteOf(p)?.sentence; return s ? { start: s[0], end: s[1] } : null; };
   // A pair with a named relation is drawn once, as the relation. How often the two are named together
   // is said here, kept apart from the relation's own evidence: those passages need not say it.
   const together = $derived(edge.kind === "relation"
@@ -56,7 +71,7 @@
   const togetherInView = $derived(together ? evidenceInView(together, app.vp).length : 0);
 </script>
 
-<p class="eyebrow">{edge.kind === "co_discussed" ? "Discussed together" : "Relation"}</p>
+<p class="eyebrow">{edge.kind === "co_discussed" ? "Discussed together" : edge.experimental ? "Relation between ideas · experimental" : "Relation"}</p>
 <h2 class="serif">
   <TopicLink id={a.id} /> <span class="verb">{edge.kind === "co_discussed" ? "and" : `${edge.label}`}</span> <TopicLink id={b.id} />
 </h2>
@@ -68,7 +83,7 @@
 
 <h3 class="section-title">Where the podcast says so</h3>
 {#each evidence as p (p)}
-  <Quote passageId={p} ranges={ranges(p)} />
+  <Quote passageId={p} ranges={ranges(p)} sentence={sentenceOf(p)} />
 {:else}
   <p class="empty">No supporting passage falls within the current filters.</p>
 {/each}
