@@ -30,7 +30,7 @@ from collections import Counter, defaultdict
 import numpy as np
 
 from spoken_record.views.centrality import betweenness, describe
-from spoken_record.views.common import Archive, rounded, unit
+from spoken_record.views.common import Archive, Unavailable, rounded, unit
 from spoken_record.views_models import AtlasConfig
 
 KIND = {"Person": "p", "School": "s", "Work": "w", "Concept": "c"}
@@ -124,6 +124,11 @@ def atlas(archive: Archive, config: AtlasConfig, area: dict, area_labels: dict, 
 
     concepts = [e["id"] for e in archive.of_type("Concept") if len(archive.passages_of[e["id"]]) >= config.min_passages]
     n = len(concepts)
+    # The map is judged by how many of each concept's k nearest it keeps (preservation), which needs
+    # more than 2k + 2 concepts; with fewer there is no map to judge, and t-SNE has no valid perplexity.
+    if n <= 2 * config.neighbours + 2:
+        raise Unavailable(f"too few concepts for a map: {n} are named in at least {config.min_passages} passages",
+                          concepts=2 * config.neighbours + 3, found=n)
     at = {t: i for i, t in enumerate(concepts)}
     S, parts, counts = likeness(archive, concepts, names, passage_vectors, config)
     D = np.clip(1 - S, 0, None)
@@ -150,7 +155,8 @@ def atlas(archive: Archive, config: AtlasConfig, area: dict, area_labels: dict, 
         if len(big) <= config.max_regions:
             chosen = (resolution, sorted(big, key=lambda c: (-len(c), min(c))))
     if chosen is None:
-        raise ValueError("atlas: no resolution gives few enough regions")
+        raise Unavailable(f"no community resolution gives at most {config.max_regions} regions of at least "
+                          f"{config.min_region} concepts", resolutions=list(config.resolutions))
     region = {i: r for r, members in enumerate(chosen[1]) for i in members}
     for i in range(n):
         if i not in region:
@@ -312,6 +318,10 @@ def bridges(archive: Archive, config: AtlasConfig, nodes: list, concepts: list, 
         definitions[f"Louvain {resolution}"] = territories({i: k for k, c in enumerate(cs) for i in c})
 
     candidates = [t for t in ids if size[t] >= config.bridge_min_passages]
+    # Participation is compared with a quadratic fit over the topics' sizes, which needs three of them.
+    if len(candidates) < 3:
+        raise Unavailable(f"too few topics for bridges: {len(candidates)} are named in at least "
+                          f"{config.bridge_min_passages} passages", topics=3, found=len(candidates))
     logs = np.log([size[t] for t in candidates])
 
     def participation(g_, territory):

@@ -95,7 +95,10 @@ def example_roles(nodes: list[dict], passages: dict[str, dict], config: ExampleC
     """The entities marked ``example``, one record each. ``nodes`` are graph nodes (with their
     mentions outside boilerplate), ``passages`` the graph passages by ID, ``encode`` the passage
     encoder of the build (texts to records with a "vector"), ``parse`` a spaCy pipeline (loaded
-    from ``config.parser`` when not given)."""
+    from ``config.parser`` when not given). A passage may carry its sentence ``bounds``
+    (sentences.passage_bounds) and its episode's ``language``; the parse is English, so passages in
+    another language are left out (languages.SUPPORT)."""
+    from spoken_record.languages import processing_language, supports
     from spoken_record.passages import sentence_boundaries
 
     wanted = [n for n in nodes if n["type"] in config.types and len(n["mentions"]) >= config.min_mentions
@@ -109,8 +112,11 @@ def example_roles(nodes: list[dict], passages: dict[str, dict], config: ExampleC
         for m in node["mentions"]:
             pid = m["passage_id"]
             text = passages[pid]["text"]
+            language = passages[pid].get("language", "en")
+            if not supports("discourse_roles", processing_language(language)):
+                continue
             if pid not in bounds:
-                bounds[pid] = sentence_boundaries(text, "en")
+                bounds[pid] = passages[pid]["bounds"] if "bounds" in passages[pid] else sentence_boundaries(text, language)
             a, b = sentence_of(text, bounds[pid], m["start"])
             if (pid, a) in seen:
                 continue

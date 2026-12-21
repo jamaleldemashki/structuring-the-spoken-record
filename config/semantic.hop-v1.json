@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "base_iri": "https://spoken-record.example/hop/",
+  "include_text": null,
+  "okf": {
+    "description": "Thinkers, ideas, schools, works, places and periods discussed in the History of Philosophy without any gaps podcast, with what the episodes say about them and the passages they say it in. Use it to find where something is discussed and what the podcast states about it.",
+    "license": null,
+    "associations_per_entity": 12,
+    "evidence_per_relation": 3
+  }
+}

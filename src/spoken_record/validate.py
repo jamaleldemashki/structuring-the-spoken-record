@@ -22,6 +22,7 @@ from types import SimpleNamespace
 
 from spoken_record.adapters.base import sha256
 from spoken_record.ingestion import read_jsonl, workspace_path
+from spoken_record.web_export import read_joined
 
 
 def rows(folder: Path, name: str, model):
@@ -33,6 +34,30 @@ def check_hashes(folder: Path, hashes: dict[str, str], what: str) -> None:
         path = folder / name
         if not path.is_file() or sha256(path.read_bytes()) != digest:
             raise ValueError(f"{what} file is missing or was changed: {name}")
+
+
+def folder_unchanged(root: Path, corpus, setup, folder: Path, recorded: str) -> bool:
+    """Whether an episode folder holds what a build read from it (selection.json records the hash
+    of its manifest). A later build may have added parts this build did not read
+    (episodes.ADDED_PARTS: any of them, since a build may predate one and not another) and renamed
+    the keys (episodes.adopt_keys); the files this build read are the same."""
+    from itertools import combinations
+
+    from spoken_record.episodes import ADDED_PARTS, with_old_keys
+
+    if not (folder / "manifest.json").is_file():
+        return False
+    manifest = json.loads((folder / "manifest.json").read_bytes())
+    parts = manifest.get("parts", {})
+    forms = [{**manifest, "parts": {k: v for k, v in parts.items() if k not in left}}
+             for n in range(len(ADDED_PARTS) + 1) for left in combinations(ADDED_PARTS, n)]
+    for form in forms:
+        if sha256(json.dumps(form, sort_keys=True).encode()) == recorded:
+            return True
+        earlier = with_old_keys(root, corpus, setup, {**form, "_folder": folder})
+        if earlier is not None and sha256(json.dumps(earlier, sort_keys=True).encode()) == recorded:
+            return True
+    return False
 
 
 def validate_build(root: Path, build: Path) -> dict:
@@ -113,8 +138,43 @@ def validate_build(root: Path, build: Path) -> dict:
     if "search.json" in {name.removeprefix("data/") for name in export_manifest["artifact_sha256"]}:
         report["skipped"].append("search.json holds model vectors, only its hash is checked")
     from spoken_record.views import FILES as VIEW_FILES
-    if set(VIEW_FILES) & {name.removeprefix("data/") for name in export_manifest["artifact_sha256"]}:
+    present = {name.removeprefix("data/") for name in export_manifest["artifact_sha256"]}
+    if set(VIEW_FILES) & present:
         report["skipped"].append("the views use model vectors, only their hashes are checked")
+    if "capabilities.json" in present:
+        from spoken_record.build import capability_file
+        from spoken_record.capabilities import NEEDED
+        files = {name: read_joined(export / "data", name) for name in NEEDED if name in present}
+        if capability_file({**{name: b"" for name in present}, **files}) != (export / "data/capabilities.json").read_bytes():
+            raise ValueError("capabilities.json does not follow from the app data")
+        report["checks"].append("capability manifest redone from the app data")
+    checked = (build / "assertion_checks.jsonl").is_file()
+    if checked:
+        # The checks after the merge, redone from the stored relations, readings and lifetimes.
+        from spoken_record.assertion_checks import AssertionCheck, IdentityWithdrawal, check_assertions
+        from spoken_record.discourse_models import DiscourseConfig, RelationReading
+        from spoken_record.predicates import PredicateRegistry
+        registry, discourse = settings(PredicateRegistry, "predicates"), settings(DiscourseConfig, "discourse")
+        readings = {r.candidate_id: r for r in rows(build, "relation_readings.jsonl", RelationReading)}
+        stored_checks = rows(build, "assertion_checks.jsonl", AssertionCheck)
+        redone_checks = check_assertions(run_id, assertions, decisions, candidates, evidence, readings, entities,
+                                         {f.corpus_entity_id: f for f in facts}, registry, discourse)
+        if redone_checks != stored_checks:
+            raise ValueError("the checks after the merge do not follow from the relations, readings and lifetimes")
+        report["checks"].append(f"{len(stored_checks)} checks after the merge redone "
+                                f"({sum(c.status == 'withheld' for c in stored_checks)} withheld)")
+        linked_as = {row.corpus_entity_id: row.selected_qid for row in link_decisions if row.decision == "linked"}
+        withdrawals = rows(build, "identity_withdrawals.jsonl", IdentityWithdrawal)
+        if any(linked_as.get(w.corpus_entity_id) != w.qid for w in withdrawals):
+            raise ValueError("an identity withdrawal names a link the candidate scores did not make")
+        report["checks"].append(f"{len(withdrawals)} withdrawn Wikidata links name links the scores made")
+    if "predicates" in manifest["settings"]:
+        from spoken_record.corpus import StepConfigs
+        from spoken_record.predicates import load_problems
+        steps = StepConfigs.model_validate({k: v for k, v in manifest["settings"].items() if k != "corpus"})
+        if found := load_problems(setting_file, steps):
+            raise ValueError("the predicate registry and the settings of the build disagree: " + "; ".join(found))
+        report["checks"].append("predicate registry agrees with the relation, verification, web and views settings")
 
     from spoken_record.episodes import episode_dir, load_episode
     from spoken_record.ingestion import IngestSetup
@@ -123,20 +183,8 @@ def validate_build(root: Path, build: Path) -> dict:
     setup = IngestSetup(root, corpus.model_dump(), corpus_path)
     selection = json.loads((build / "selection.json").read_bytes())["episodes"]
     folders = [episode_dir(root, corpus.corpus_id, setup, row["source_path"]) for row in selection]
-    from spoken_record.episodes import with_old_keys
-
-    def unchanged(folder, recorded):
-        if not (folder / "manifest.json").is_file():
-            return False
-        manifest = json.loads((folder / "manifest.json").read_bytes())
-        if sha256(json.dumps(manifest, sort_keys=True).encode()) == recorded:
-            return True
-        # A later build may only have renamed the keys (episodes.adopt_keys); the files are the same.
-        earlier = with_old_keys(root, corpus, setup, {**manifest, "_folder": folder})
-        return earlier is not None and sha256(json.dumps(earlier, sort_keys=True).encode()) == recorded
-
     changed = [row["code"] or row["source_path"] for row, folder in zip(selection, folders)
-               if not unchanged(folder, row["episode_folder_sha256"])]
+               if not folder_unchanged(root, corpus, setup, folder, row["episode_folder_sha256"])]
     if changed:
         report["skipped"].append("graph.json not rebuilt: a later build updated the episode folders of "
                                  + ", ".join(changed[:5]) + (" and more" if len(changed) > 5 else ""))
@@ -148,21 +196,37 @@ def validate_build(root: Path, build: Path) -> dict:
     mentions = name_mentions(sorted((m for row in episodes for m in row["mentions"]),
                                     key=lambda m: (m.transcript_version_id, m.char_start, m.char_end, m.type)),
                              settings(ResolutionConfig, "resolve"))
+    from spoken_record.build import filters_from, sentence_inputs, transcript_report
+    assignments = rows(build, "assignments.jsonl", MentionAssignment)
     boilerplate, generic = {}, set()
     if "filters" in manifest["settings"]:
-        from spoken_record.filters import FiltersConfig, boilerplate_spans, generic_entities
-        filters = settings(FiltersConfig, "filters")
-        boilerplate = boilerplate_spans([row["bundle"] for row in episodes], filters.boilerplate)
-        generic = generic_entities(entities, filters.generic)
+        from spoken_record.filters import FiltersConfig
+        boilerplate, generic = filters_from(settings(FiltersConfig, "filters"), episodes, entities, assignments, mentions)
+    interpretation = None
+    if checked:
+        from spoken_record.build import discourse_provenance, interpretation_of
+        from spoken_record.verification_models import VerificationConfig
+        from spoken_record.coreference_models import CoreferenceLink
+        from spoken_record.discourse_models import Claim, ConceptCheck
+        stored = {"relation_readings": list(readings.values()), "claims": rows(build, "claims.jsonl", Claim),
+                  "concept_checks": rows(build, "concept_checks.jsonl", ConceptCheck)}
+        interpretation = interpretation_of([{"sentences": [s for row in episodes for s in row["sentences"]], **stored}],
+                                           stored_checks, rows(build, "coreference_links.jsonl", CoreferenceLink),
+                                           mentions, assignments,
+                                           discourse_provenance(registry, discourse, settings(VerificationConfig, "verify")))
     rebuilt = build_graph(run_id, corpus.corpus_id, [row["bundle"].episode for row in episodes], passages, mentions,
-                          entities, rows(build, "assignments.jsonl", MentionAssignment), candidates, assertions,
+                          entities, assignments, candidates, assertions,
                           evidence, decisions, facts, read_jsonl(build / "passage_connections.jsonl"),
                           boilerplate, generic, [segment for row in episodes for segment in row["bundle"].segments],
                           read_jsonl(build / "discourse_roles.jsonl") if (build / "discourse_roles.jsonl").is_file() else [],
                           # Builds from before the sentence gaps have none.
-                          {row["bundle"].episode.episode_id: row["bundle"].episode.language for row in episodes}
-                          if b'"co_occurrence_gaps":' in graph_bytes else None)
+                          sentence_inputs(episodes, passages)["bounds"] if b'"co_occurrence_gaps":' in graph_bytes else None,
+                          interpretation)
     if encode(rebuilt) != graph_bytes:
         raise ValueError("graph.json does not follow from the records of the build")
     report["checks"].append("graph.json rebuilt from the records and the episode folders, byte for byte")
+    if (build / "transcript_profile.json").is_file():
+        if json.loads((build / "transcript_profile.json").read_bytes()) != transcript_report(episodes):
+            raise ValueError("transcript_profile.json does not follow from the episode folders")
+        report["checks"].append("transcript profile redone from the episode folders")
     return report

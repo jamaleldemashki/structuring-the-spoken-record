@@ -3,8 +3,8 @@
 Concepts are placed in areas by three rules, in this order:
 
     named      the concept's name or an alias (singular or plural) is one of an area's terms;
-    tradition  its name is a school, period or discipline ("...philosophy", "...ism"), which is a
-               tradition and not a theme, so it is left out;
+    tradition  its name is a school, period or discipline (in HoP's settings "...philosophy",
+               "...ism"), which is a tradition and not a theme, so it is left out;
     meaning    otherwise the area whose terms are closest in meaning, by the concept's name and
                by the sentences it is used in (MPNet; mean of the nearest terms), but only when
                that area beats the next by a margin. Otherwise the concept stays out ("unsure").
@@ -73,13 +73,13 @@ def classify(concepts: list[dict], names, usage, config: AreasConfig, encode) ->
         sims = terms @ v
         return np.array([np.sort(sims[a:b])[-config.nearest_terms:].mean() for a, b in spans])
 
-    tradition = re.compile(config.tradition_pattern, re.I)
+    tradition = re.compile(config.tradition_pattern, re.I) if config.tradition_pattern else None
     area, rule = {}, {}
     for c, nv, uv in zip(concepts, names, usage, strict=True):
         hit = next((direct[n] for n in [singular(c["label"])] + [singular(x) for x in c.get("aliases", [])] if n in direct), None)
         if hit:
             area[c["id"]], rule[c["id"]] = hit, "named"
-        elif tradition.search(c["label"]):
+        elif tradition and tradition.search(c["label"]):
             rule[c["id"]] = "tradition"
         else:
             score = config.name_weight * closeness(nv) + (1 - config.name_weight) * closeness(uv)
@@ -179,12 +179,16 @@ def fingerprints(archive: Archive, config: AreasConfig, encode) -> tuple[dict, d
         expect = (1 - config.archive_share) * expect / n + config.archive_share * archive_mix
 
         def ratio(base):
-            return np.log2(((seen + config.alpha * base) / (n + config.alpha)) / np.maximum(base, 1e-9))
+            # An area with no share at all (no concept of it in the archive, or in these episodes)
+            # gives no ratio: log2 of 0 is not a number. It is written as null, not as -Infinity.
+            with np.errstate(divide="ignore"):
+                values = np.log2(((seen + config.alpha * base) / (n + config.alpha)) / np.maximum(base, 1e-9))
+            return [rounded(v) if b > 0 and np.isfinite(v) else None for v, b in zip(values, base)]
 
         against_archive, against_episodes = ratio(archive_mix), ratio(expect)
         people[person["id"]] = {
             "passages": n,
-            "areas": [{"archive": rounded(against_archive[i]), "episodes": rounded(against_episodes[i]),
+            "areas": [{"archive": against_archive[i], "episodes": against_episodes[i],
                        "weight": rounded(seen[i], 2), "passages": len(best[k]),
                        "concepts": [[t, c] for t, c in per_area[k].most_common(config.concepts_per_area)],
                        "evidence": [pid for _, pid in sorted(best[k], key=lambda x: (-x[0], x[1]))[:config.quotes_per_area]]}

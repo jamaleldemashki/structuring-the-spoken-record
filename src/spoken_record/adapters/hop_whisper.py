@@ -64,6 +64,9 @@ class MetadataIndex:
 
 
 class HoPWhisperAdapter:
+    version = ADAPTER_VERSION
+    suffixes = (".json",)
+
     def __init__(self, metadata: MetadataIndex):
         self.metadata = metadata
 

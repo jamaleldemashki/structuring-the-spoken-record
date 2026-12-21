@@ -10,7 +10,13 @@ shows them:
   and every mention (passage and character range inside it); mentions in boilerplate are
   only counted, and generic terms are marked (see filters.py)
 * relations: every relation GLiREL found between two entities, with the NLI decision and
-  every piece of evidence, also the ones the NLI check withheld
+  every piece of evidence, also the ones the NLI check withheld. With the discourse step, each
+  relation also carries its checks after the merge (assertion_checks.py: "asserted" or "withheld"
+  and why), and each piece its sentence, the exact spans of its two ends and of a pronoun's name,
+  its time, the passages its context reaches, what the sentence does with it (discourse.py) and an
+  occurrence ID that pieces of the same sentence share
+* claims: the bounded claims of the discourse step (claims.py), with the corpus entities of their
+  source, other party and parts, and the check of the concept relation a claim gives
 * co-occurrence: every pair of entities named in the same passages, with the count and PMI
 * related passages: suggestions from both ranking methods
 * boilerplate: the sentences that were not used as evidence
@@ -155,10 +161,73 @@ def nli_scores(check) -> dict:
     return row
 
 
-def relations(candidates, assertions, evidence, decisions, passages, boilerplate) -> list[dict]:
+def sentence_finder(sentences):
+    """The sentence holding a character position of a transcript, or None."""
+    by_tv = defaultdict(list)
+    for row in sentences:
+        by_tv[row.transcript_version_id].append(row)
+    for rows in by_tv.values():
+        rows.sort(key=lambda row: row.char_start)
+    starts = {tv: [row.char_start for row in rows] for tv, rows in by_tv.items()}
+
+    def find(tv, position):
+        rows = by_tv.get(tv, [])
+        i = bisect.bisect_right(starts.get(tv, []), position) - 1
+        return rows[i] if i >= 0 and rows[i].char_start <= position < rows[i].char_end else None
+    return find
+
+
+def piece_details(assertion_id, row, tv, interpretation, find, passages_of, link_of, mention_of) -> dict:
+    """Where exactly a piece of evidence is and what its sentence does with it (master plan 4.6)."""
+    sentence = find(tv, row.head_char_start)
+    out = {"sentence": sentence.sentence_id if sentence else None,
+           "focal": [sentence.char_start, sentence.char_end] if sentence else None,
+           "subject_span": [row.head_char_start, row.head_char_end], "object_span": [row.tail_char_start, row.tail_char_end],
+           "predicate_expression": row.prompt_label,
+           "time": [sentence.start_s, sentence.end_s] if sentence and sentence.start_s is not None else None,
+           "context_passages": [p.passage_id for p in passages_of[tv]
+                                if p.char_start < row.context_char_end and p.char_end > row.context_char_start],
+           "occurrence": stable_id("eo", assertion_id, sentence.sentence_id if sentence
+                                   else f"{row.passage_id}:{row.context_char_start}:{row.context_char_end}")}
+    for side, kind, source_id in (("subject", row.head_endpoint_kind, row.head_mention_id),
+                                  ("object", row.tail_endpoint_kind, row.tail_mention_id)):
+        link = link_of.get(source_id) if kind == "coreference_reference" else None
+        if link is None:
+            continue
+        anchors = [mention_of[m] for m in link.anchor_mention_ids if m in mention_of
+                   and row.context_char_start <= mention_of[m].char_start and mention_of[m].char_end <= link.char_start]
+        if anchors:
+            anchor = max(anchors, key=lambda m: (m.char_end, m.mention_id))
+            out[f"{side}_antecedent"] = {"text": anchor.text, "span": [anchor.char_start, anchor.char_end]}
+    reading = interpretation["readings"].get(row.candidate_id)
+    if reading is not None:
+        out["function"] = reading.function
+        if reading.cues:
+            out["cues"] = [{"kind": c.kind, "text": c.text, "span": [c.char_start, c.char_end],
+                            **({"end": c.endpoint} if c.endpoint else {})} for c in reading.cues]
+        if reading.competing is not None:
+            out["competing"] = reading.competing.model_dump(mode="json")
+    check = interpretation["checks"].get(assertion_id)
+    if check is not None:
+        reasons = check.piece_reasons.get(row.candidate_id, [])
+        out["assertive"] = row.candidate_id in check.assertive_candidate_ids
+        if reasons:
+            out["reasons"] = reasons
+    return out
+
+
+def relations(candidates, assertions, evidence, decisions, passages, boilerplate, interpretation=None) -> list[dict]:
     """Every relation with its NLI decision. Each piece of evidence keeps its own NLI result and
-    scores (nli_scores), and says whether it lies in boilerplate."""
+    scores (nli_scores), and says whether it lies in boilerplate. ``interpretation`` (the discourse
+    step's records, see build_graph) adds the checks after the merge and the details of each piece."""
     transcript_of = {p.passage_id: p.transcript_version_id for p in passages}
+    if interpretation is not None:
+        find = sentence_finder(interpretation["sentences"])
+        passages_of = defaultdict(list)
+        for p in sorted(passages, key=lambda p: (p.transcript_version_id, p.char_start)):
+            passages_of[p.transcript_version_id].append(p)
+        link_of = {row.reference_id: row for row in interpretation["links"]}
+        mention_of = {row.mention_id: row for row in interpretation["mentions"]}
 
     def in_boilerplate(row):
         spans = boilerplate.get(transcript_of[row.passage_id], [])
@@ -180,14 +249,65 @@ def relations(candidates, assertions, evidence, decisions, passages, boilerplate
                   "subject_kind": row.head_endpoint_kind, "object_kind": row.tail_endpoint_kind,
                   "score": row.score, "nli": check[row.candidate_id].decision,
                   "nli_reason": check[row.candidate_id].reason, **nli_scores(check[row.candidate_id]),
-                  "boilerplate": in_boilerplate(row)} for row in rows]
+                  "boilerplate": in_boilerplate(row),
+                  **(piece_details(assertion.assertion_id, row, transcript_of[row.passage_id], interpretation, find,
+                                   passages_of, link_of, mention_of) if interpretation is not None else {})}
+                 for row in rows]
         supported = [item["score"] for item in items if item["nli"] == "supported"]
         decision = decision_of[assertion.assertion_id]
-        result.append({"id": assertion.assertion_id, "source": triple[0], "predicate": triple[1],
-                       "target": triple[2], "decision": decision.decision, "reason": decision.reason,
-                       "confidence": max(item["score"] for item in items),
-                       "supported_confidence": max(supported) if supported else None, "evidence": items})
+        relation = {"id": assertion.assertion_id, "source": triple[0], "predicate": triple[1],
+                    "target": triple[2], "decision": decision.decision, "reason": decision.reason,
+                    "confidence": max(item["score"] for item in items),
+                    "supported_confidence": max(supported) if supported else None, "evidence": items}
+        after = interpretation["checks"].get(assertion.assertion_id) if interpretation is not None else None
+        if after is not None:
+            relation.update({"status": after.status, "checks": after.reasons, "chronology": after.chronology,
+                             "types_fit": after.types_fit, "occurrences": len({i["occurrence"] for i in items})})
+        result.append(relation)
     return result
+
+
+def claim_end(end, corpus_of_mention, corpus_of_reference) -> dict:
+    entity = corpus_of_mention.get(end.source_id) if end.kind == "mention" else \
+        corpus_of_reference.get(end.source_id) if end.kind == "coreference_reference" else None
+    return {"kind": end.kind, "text": end.text, "span": [end.char_start, end.char_end], "entity": entity,
+            **({"named_text": end.named_text} if end.named_text and end.named_text != end.text else {})}
+
+
+def claim_rows(interpretation, types) -> list[dict]:
+    """The claims with corpus entities. A concept relation is "asserted" when NLI supported it and
+    both ends are still distinct concepts after the merge."""
+    corpus_of_mention = {row.mention_id: row.corpus_entity_id for row in interpretation["assignments"]}
+    corpus_of_reference = {row.reference_id: row.corpus_entity_id for row in interpretation["links"]
+                           if row.corpus_entity_id}
+    check_of = {row.claim_id: row for row in interpretation["concept_checks"]}
+    out = []
+    for claim in sorted(interpretation["claims"], key=lambda c: c.claim_id):
+        row = {"id": claim.claim_id, "family": claim.family, "form": claim.form, "episode_id": claim.episode_id,
+               "passage_id": claim.passage_id, "sentence_id": claim.sentence_id, "span": [claim.char_start, claim.char_end],
+               "source": claim_end(claim.source, corpus_of_mention, corpus_of_reference), "stance": claim.stance,
+               "other": claim_end(claim.other, corpus_of_mention, corpus_of_reference) if claim.other else None,
+               "reporting": claim.reporting.text if claim.reporting else None,
+               "proposition": {"text": claim.proposition.text, "span": [claim.proposition.char_start, claim.proposition.char_end]},
+               "slots": {name: {"text": span.text, "span": [span.char_start, span.char_end],
+                                "entities": sorted({corpus_of_mention[m] for m in claim.slot_mentions.get(name, [])
+                                                    if m in corpus_of_mention})}
+                         for name, span in sorted(claim.slots.items())},
+               "polarity": claim.polarity, "qualifications": [q.text for q in claim.qualifications],
+               "function": claim.function, "concept_relation": None}
+        check = check_of.get(claim.claim_id)
+        if check is not None:
+            subject, obj = corpus_of_mention.get(check.subject_mention_id), corpus_of_mention.get(check.object_mention_id)
+            fits = subject is not None and obj is not None and subject != obj \
+                and types.get(subject) == "Concept" and types.get(obj) == "Concept"
+            status = "not_supported" if check.decision != "supported" else "asserted" if fits else "withheld"
+            row["concept_relation"] = {"predicate": check.predicate, "subject": subject, "object": obj,
+                                       "decision": check.decision, "reason": check.reason, "status": status,
+                                       "hypothesis": check.hypothesis, "entailment": check.entailment,
+                                       "contradiction": check.contradiction,
+                                       "premise": [check.premise_start, check.premise_end]}
+        out.append(row)
+    return out
 
 
 def timing(passage, segment_by_id) -> list[list[float]]:
@@ -226,9 +346,17 @@ def node(entity, found, facts, skipped, generic, role=None) -> dict:
 
 def build_graph(build_id, corpus_id, episodes, passages, mentions, entities, assignments, relation_candidates,
                 assertions, verification_evidence, verification_decisions, facts, connections,
-                boilerplate=None, generic=None, segments=None, roles=None, languages=None) -> dict:
-    """The graph of a build. ``languages`` (episode ID to language) lets "discussed together" pairs
-    say how close the two names stand (co_occurrence); without it they do not."""
+                boilerplate=None, generic=None, segments=None, roles=None, sentence_bounds=None,
+                interpretation=None) -> dict:
+    """The graph of a build. ``sentence_bounds`` (passage ID to the sentence boundaries inside it,
+    sentences.passage_bounds) lets "discussed together" pairs say how close the two names stand
+    (co_occurrence); without it, as in builds made before the sentence gaps, they do not.
+
+    ``interpretation`` holds the records of the discourse step and of the checks after the merge:
+    ``sentences``, ``readings`` (candidate ID to RelationReading), ``checks`` (assertion ID to
+    AssertionCheck), ``claims``, ``concept_checks``, the lifted pronoun ``links``, the ``mentions``
+    and the ``assignments``, and ``provenance`` (the models and settings). Builds made before it
+    have none, and their graph is the same as before."""
     boilerplate, generic = boilerplate or {}, generic or set()
     role_of = {row["corpus_entity_id"]: row for row in roles or []}
     segment_by_id = {segment.segment_id: segment for segment in segments or []}
@@ -255,13 +383,16 @@ def build_graph(build_id, corpus_id, episodes, passages, mentions, entities, ass
     graph = {"graph_version": GRAPH_VERSION, "build_id": build_id, "corpus_id": corpus_id,
              "episodes": episode_rows, "passages": passage_rows, "nodes": nodes,
              "relations": relations(relation_candidates, assertions, verification_evidence, verification_decisions,
-                                    passages, boilerplate),
+                                    passages, boilerplate, interpretation),
              "co_occurrence": co_occurrence(found, len(passages), {p.passage_id: p.episode_id for p in passages},
-                                            passage_sentences(passages, languages) if languages is not None else None),
+                                            sentence_bounds),
              "co_occurrence_score": COOCCURRENCE_SCORE,
-             **({"co_occurrence_gaps": SENTENCE_GAPS} if languages is not None else {}), "related": related,
+             **({"co_occurrence_gaps": SENTENCE_GAPS} if sentence_bounds is not None else {}), "related": related,
              "boilerplate": [{"episode_id": episode_of[tv], "char_start": start, "char_end": end}
                              for tv, spans in sorted(boilerplate.items()) for start, end in spans]}
+    if interpretation is not None:
+        graph["claims"] = claim_rows(interpretation, {e.corpus_entity_id: e.type for e in entities})
+        graph["provenance"] = interpretation["provenance"]
     graph["counts"] = {"episodes": len(episode_rows), "passages": len(passage_rows), "nodes": len(nodes),
                        "relations": len(graph["relations"]),
                        "nli_supported_relations": sum(r["decision"] == "supported" for r in graph["relations"]),
@@ -270,13 +401,14 @@ def build_graph(build_id, corpus_id, episodes, passages, mentions, entities, ass
                        "example_nodes": sum("role" in n for n in nodes),
                        "boilerplate_sentences": len(graph["boilerplate"]),
                        "boilerplate_mentions": sum(skipped.values())}
+    if interpretation is not None:
+        graph["counts"].update({
+            "asserted_relations": sum(r.get("status") == "asserted" for r in graph["relations"]),
+            "withheld_relations": sum(r.get("status") == "withheld" for r in graph["relations"]),
+            "claims": len(graph["claims"]),
+            "asserted_concept_relations": sum((c["concept_relation"] or {}).get("status") == "asserted"
+                                              for c in graph["claims"])})
     return graph
-
-
-def passage_sentences(passages, languages: dict[str, str]) -> dict[str, list[int]]:
-    """Sentence boundaries inside each passage, from the splitter that cut the passages."""
-    from spoken_record.passages import sentence_boundaries
-    return {p.passage_id: sentence_boundaries(p.text, languages.get(p.episode_id, "")) for p in passages}
 
 
 def encode(graph: dict) -> bytes:

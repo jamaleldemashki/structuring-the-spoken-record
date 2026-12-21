@@ -1,0 +1,13 @@
+# CQ4 Which works are attributed to a particular philosopher? (wrote, or attributed to; all people)
+PREFIX sr: <https://spoken-record.example/ontology#>
+PREFIX voc: <%BASE%vocabulary/>
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+
+SELECT DISTINCT ?person ?work WHERE {
+  ?assertion sr:verification/sr:verdict sr:supported .
+  { ?assertion sr:predicate voc:authored ; sr:subject ?person ; sr:object ?work }
+  UNION
+  { ?assertion sr:predicate voc:attributed_to ; sr:subject ?work ; sr:object ?person }
+  ?person a voc:Person . ?work a voc:Work .
+  OPTIONAL { ?assertion sr:validationStatus ?status } FILTER (!BOUND(?status) || ?status != sr:withheld)
+}

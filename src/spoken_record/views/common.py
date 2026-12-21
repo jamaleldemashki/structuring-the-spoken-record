@@ -35,7 +35,9 @@ class Archive:
         self.episodes = data["episodes.json"]
         self.edges = [g for g in data["edges.json"]
                       if g["source"] in self.entity and g["target"] in self.entity and g["source"] != g["target"]]
-        self.relations = [g for g in self.edges if g["kind"] == "relation"]
+        # The relations between two ideas that attributed claims give are experimental: the views
+        # do not draw conclusions from them (web_export.claim_edges).
+        self.relations = [g for g in self.edges if g["kind"] == "relation" and not g.get("experimental")]
         self.together = [g for g in self.edges if g["kind"] == "co_discussed"]
         # Every topic named in each passage, with where.
         self.named = defaultdict(list)
@@ -75,6 +77,19 @@ def rounded(value: float, places: int = 3) -> float:
     return round(float(value), places)
 
 
+class Unavailable(Exception):
+    """A view that the archive does not allow: too few concepts for a map, no dated people, ...
+    It says why and what the view would need, and build_views writes that instead of a result.
+    Only this is caught there; any other error still stops the build."""
+
+    def __init__(self, reason: str, **needs):
+        super().__init__(reason)
+        self.reason, self.needs = reason, needs
+
+    def record(self) -> dict:
+        return {"unavailable": {"reason": self.reason, "needs": self.needs}}
+
+
 CONTRACT_VERSION = "view-contract/1"
 
 # What every view states about itself, in the same fields, so a reader (and the thesis) can see
@@ -94,7 +109,7 @@ CONTRACTS = {
         "uncertainty": "each line is checked against both lifetimes and flagged, never dropped, when they do not fit",
         "does_not_show": ["relations the podcast does not state", "relations inferred from being named together"]},
     "fingerprints.json": {
-        "describes": "the areas of philosophy a thinker is discussed with, against what their own episodes would lead one to expect",
+        "describes": "the areas{of_subject} a thinker is discussed with, against what their own episodes would lead one to expect",
         "unit": "a passage naming the thinker, weighted by the areas of the concepts named near them",
         "evidence": "concepts in the same or an adjacent sentence as the thinker",
         "uncertainty": "small profiles are pulled towards the expectation; thin areas are marked",
@@ -120,7 +135,10 @@ CONTRACTS = {
 }
 
 
-def contract(name: str, archive: "Archive") -> dict:
-    """The contract of one view file, with the population the archive left out."""
-    return {"version": CONTRACT_VERSION, **CONTRACTS[name],
+def contract(name: str, archive: "Archive", subject: str | None = None) -> dict:
+    """The contract of one view file, with the population the archive left out. ``subject`` is
+    what the areas divide (AreasConfig.subject), named where a contract speaks of areas."""
+    of_subject = f" of {subject}" if subject else ""
+    return {"version": CONTRACT_VERSION, **{k: v.replace("{of_subject}", of_subject) if isinstance(v, str) else v
+                                           for k, v in CONTRACTS[name].items()},
             "population": {"topics": len(archive.entities), "left_out": archive.left_out}}

@@ -67,6 +67,9 @@ class SiteConfig(BaseModel):
     # The whole map opens at the first, a selected item or a new exploration at the second.
     co_discussed_level: float = Field(default=0, ge=0, le=1)
     co_discussed_item_level: float = Field(default=0, ge=0, le=1)
+    # The names of the Discover views in this archive's terms, by view: "atlas", "centuries",
+    # "genealogy", "fingerprints", "time", "table". A view not named keeps the app's name.
+    view_labels: dict[Literal["atlas", "centuries", "genealogy", "fingerprints", "time", "table"], str] | None = None
 
     @model_validator(mode="after")
     def consistent(self):

@@ -55,6 +55,12 @@ class StepConfigs(BaseModel):
     search: str | None = None
     # The analytical views of the app (views/). Without it the app has no Discover views.
     views: str | None = None
+    # What each named relation means (predicates.py). With it, a build whose relation,
+    # verification, web or views settings say something else does not start.
+    predicates: str | None = None
+    # What a sentence does with the relations it seems to state, and the bounded claims it
+    # attributes (discourse.py, claims.py). Without it every relation keeps the plain reading.
+    discourse: str | None = None
 
 
 class CorpusConfig(BaseModel):
@@ -136,7 +142,7 @@ def select_episodes(setup: IngestSetup, codes: EpisodeCodes, text: str) -> list[
         if token.casefold() == "all":
             chosen.update(by_path)
             continue
-        if token.endswith(".json"):
+        if token in by_path or "/" in token or re.search(r"\.[A-Za-z]+$", token):
             if token not in by_path:
                 raise ValueError(f"transcript is not in the catalog (or is quarantined): {token}")
             chosen[token] = by_path[token]

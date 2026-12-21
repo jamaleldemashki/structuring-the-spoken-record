@@ -21,7 +21,7 @@ import numpy as np
 from spoken_record.views.areas import fingerprints
 from spoken_record.views.atlas import atlas
 from spoken_record.views.centuries import centuries
-from spoken_record.views.common import Archive, contract, unit
+from spoken_record.views.common import Archive, Unavailable, contract, unit
 from spoken_record.views.genealogy import genealogy
 from spoken_record.views.history import concepts_in_time
 from spoken_record.views.table import table
@@ -70,6 +70,11 @@ def refresh_export(root, corpus_name: str, export) -> dict:
         files = view_files(data, config, view_encoder(cached), cache)
     finally:
         cache.close()
+    from spoken_record.build import capability_file
+    present = {name.removeprefix("data/") for name in manifest["artifact_sha256"]}
+    whole = {name: read_joined(export / "data", name) for name in
+             ("entities.json", "passages.json", "episodes.json", "edges.json", "summary.json")}
+    files["capabilities.json"] = capability_file({**{name: b"" for name in present}, **whole, **files})
     for name, content in files.items():
         (export / "data" / name).write_bytes(content)
         manifest["artifact_sha256"][f"data/{name}"] = sha256(content)
@@ -89,22 +94,46 @@ def build_views(data: dict, config: ViewsConfig, encode, memo=None) -> dict:
         return unit(np.asarray(encode(texts), dtype=float)) if texts else np.zeros((0, 1))
 
     archive = Archive(data)
-    profile, concept = fingerprints(archive, config.areas, vectors)
-    history, dated = concepts_in_time(archive, config.history, vectors, concept["area"])
-    passage_vectors = dict(zip((p["id"] for p in archive.passages), vectors([p["text"] for p in archive.passages]), strict=True))
     labels = {a.key: a.label for a in config.areas.areas}
-    terrain = atlas(archive, config.atlas, concept["area"], labels, concept["names"], passage_vectors, dated["placed"], dated["schools"],
-                    memo)
-    # The views name each other's categories: the atlas filters by period, concepts in time by area.
-    terrain["periods"] = [p["label"] for p in history["periods"]]
-    history["area_labels"] = labels
-    views = {
-        "centuries.json": centuries(archive, config.centuries),
-        "genealogy.json": genealogy(archive, config.genealogy),
-        "fingerprints.json": profile,
-        "concepts-in-time.json": history,
-        "atlas.json": terrain,
-        "table.json": table(archive, config.table),
-    }
+    views = {"centuries.json": attempt(lambda: centuries(archive, config.centuries)),
+             "genealogy.json": attempt(lambda: genealogy(archive, config.genealogy))}
+    # Concepts in time and the atlas use the areas the fingerprints give the concepts, and the atlas
+    # uses the periods concepts in time places passages in; a view whose input is missing says so.
+    found = attempt(lambda: fingerprints(archive, config.areas, vectors))
+    views["fingerprints.json"], concept = (found[0], found[1]) if isinstance(found, tuple) else (found, None)
+    if concept is None:
+        views["concepts-in-time.json"] = views["atlas.json"] = needs("fingerprints.json", views)
+    else:
+        found = attempt(lambda: concepts_in_time(archive, config.history, vectors, concept["area"]))
+        views["concepts-in-time.json"], dated = (found[0], found[1]) if isinstance(found, tuple) else (found, None)
+        if dated is None:
+            views["atlas.json"] = needs("concepts-in-time.json", views)
+        else:
+            views["concepts-in-time.json"]["area_labels"] = labels
+
+            def terrain():
+                passage_vectors = dict(zip((p["id"] for p in archive.passages),
+                                           vectors([p["text"] for p in archive.passages]), strict=True))
+                result = atlas(archive, config.atlas, concept["area"], labels, concept["names"], passage_vectors,
+                               dated["placed"], dated["schools"], memo)
+                # The views name each other's categories: the atlas filters by period.
+                result["periods"] = [p["label"] for p in views["concepts-in-time.json"]["periods"]]
+                return result
+            views["atlas.json"] = attempt(terrain)
+    views["table.json"] = attempt(lambda: table(archive, config.table))
     # Every view says what it counts and whom it covers in the same fields (views/common.py).
-    return {name: {**value, "contract": contract(name, archive)} for name, value in views.items()}
+    return {name: {**views[name], "contract": contract(name, archive, config.areas.subject)} for name in FILES}
+
+
+def attempt(compute):
+    """A view's result, or the record of why the archive does not allow it (common.Unavailable)."""
+    try:
+        return compute()
+    except Unavailable as missing:
+        return missing.record()
+
+
+def needs(name: str, views: dict) -> dict:
+    """The record of a view that cannot be made because the view it builds on is not available."""
+    return {"unavailable": {"reason": f"needs {name}, which is not available: "
+                                      f"{views[name]['unavailable']['reason']}", "needs": {"view": name}}}

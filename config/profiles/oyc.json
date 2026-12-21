@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "adapter": "text",
+  "transcripts_dir": "OpenYale/text",
+  "language": "en",
+  "speaker_prefix": true
+}

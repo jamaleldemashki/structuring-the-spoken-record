@@ -1,0 +1,11 @@
+# CQ11 Which philosophical claims are attributed to a thinker? (bounded claims with their family,
+# stance and proposition, in sentences that state them; a claim of the narrator or of an unresolved
+# pronoun is no thinker's)
+PREFIX sr: <https://spoken-record.example/ontology#>
+PREFIX voc: <%BASE%vocabulary/>
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+
+SELECT DISTINCT ?thinker ?claim ?family ?stance WHERE {
+  ?claim a sr:BoundedClaim ; sr:attributedTo ?thinker ; sr:claimFamily ?family ; sr:stance ?stance ;
+         sr:assertive true .
+}

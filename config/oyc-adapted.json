@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "corpus_id": "oyc",
+  "profile": "config/profiles/oyc-adapted.json",
+  "metadata": "OpenYale/metadata.jsonl",
+  "require_metadata": false,
+  "title_fields": [
+    "title"
+  ],
+  "episode_codes": {
+    "series_field": "facets.course",
+    "number_fields": [
+      "title"
+    ],
+    "number_pattern": "^.*?\\bLecture\\s+(\\d+)([a-z]?)\\s*[.:\\-–—]",
+    "path_field": "file",
+    "path_in_transcripts_dir": true
+  },
+  "steps": {
+    "segment": "config/segmentation.json",
+    "extract": "config/model.development-calibrated.json",
+    "resolve": "config/resolution.oyc.json",
+    "refine": "config/identity_refinement.surname-variant.json",
+    "link": "config/linking.wikidata-mpnet-v5.json",
+    "coreference": "config/coreference.fcoref.json",
+    "relations": "config/relations.glirel-proposals-v2.json",
+    "verify": "config/verification.nli-large-v2.json",
+    "discover": "config/discovery.mpnet-v1.json",
+    "enrich": "config/enrichment.wikidata-v1.json",
+    "web": "config/web.oyc-v1.json",
+    "refine_episode": "config/identity_refinement.within-episode.json",
+    "filters": "config/filters.json",
+    "search": "config/search.minilm-v1.json",
+    "views": "config/views.hop-v1.json",
+    "predicates": "config/predicates.hop-v2.json",
+    "discourse": "config/discourse.en-v1.json"
+  },
+  "merge_by_wikidata": [
+    "Person",
+    "Place",
+    "Language",
+    "Work",
+    "School"
+  ]
+}

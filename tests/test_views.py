@@ -34,7 +34,9 @@ AREAS = {"taxonomy": "test", "areas": [
     {"key": "mind", "label": "Mind", "terms": ["soul", "intellect", "will", "memory"]},
     {"key": "logic", "label": "Logic", "terms": ["syllogism", "proposition", "argument", "term"]},
     {"key": "god", "label": "Theology", "terms": ["god", "grace", "faith", "trinity"]}],
-    "min_mentions": 2, "min_passages": 2}
+    "min_mentions": 2, "min_passages": 2, "subject": "philosophy",
+    # As in HoP's settings: there is no default, what counts as a tradition belongs to the subject.
+    "tradition_pattern": "(philosophy|ism|ists?|tradition|thought)$"}
 PERIODS = {"periods": [{"key": "old", "label": "Old", "start": -500, "end": 500},
                        {"key": "mid", "label": "Middle", "start": 500, "end": 1500}],
            "min_dated_passages": 2, "min_sentences": 2, "permutations": 50, "controls": 20}
@@ -135,6 +137,9 @@ def test_concepts_are_placed_by_name_then_left_out_as_traditions_then_by_meaning
     assert rule["soul"] == "named" and area["soul"] == "mind"
     assert rule["thomism"] == "tradition" and "thomism" not in area
     assert rule["imagination"] in ("meaning", "unsure") and rule["fallacy"] in ("meaning", "unsure")
+    # Without a pattern (another subject's settings) no concept is left out as a tradition.
+    _, rule = classify(concepts, vectors, vectors, AreasConfig.model_validate({**AREAS, "tradition_pattern": None}), encode)
+    assert "tradition" not in rule.values()
     assert singular("Souls") == "soul"
 
 

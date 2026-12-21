@@ -1,0 +1,14 @@
+# CQ8 Which assertions depend on pronoun resolution? (supported, and no supported evidence names both ends)
+# (A count of zero instead of NOT EXISTS, for the reason given in cq05.)
+PREFIX sr: <https://spoken-record.example/ontology#>
+PREFIX voc: <%BASE%vocabulary/>
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+
+SELECT ?assertion WHERE {
+  ?assertion a sr:RelationAssertion ; sr:verification ?check . ?check sr:verdict sr:supported .
+  OPTIONAL { ?assertion sr:validationStatus ?status } FILTER (!BOUND(?status) || ?status != sr:withheld)
+  OPTIONAL { ?assertion sr:evidence ?evidence . ?evidence sr:verification ?echeck ; sr:subjectEndpoint ?s ; sr:objectEndpoint ?o .
+             ?echeck sr:verdict ?v FILTER (?v = sr:supported && ?s = sr:named && ?o = sr:named) }
+}
+GROUP BY ?assertion
+HAVING (COUNT(?evidence) = 0)

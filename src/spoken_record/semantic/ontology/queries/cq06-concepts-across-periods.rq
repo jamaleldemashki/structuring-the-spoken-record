@@ -1,0 +1,12 @@
+# CQ6 Which concepts occur across historical periods? (concepts mentioned in episodes of at least two eras)
+PREFIX sr: <https://spoken-record.example/ontology#>
+PREFIX voc: <%BASE%vocabulary/>
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+
+SELECT ?concept (COUNT(DISTINCT ?era) AS ?eras) WHERE {
+  ?mention sr:denotes ?concept ; sr:passage/sr:episode ?episode .
+  ?concept a voc:Concept .
+  ?episode voc:content_era ?era .
+}
+GROUP BY ?concept
+HAVING (COUNT(DISTINCT ?era) >= 2)

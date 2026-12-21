@@ -74,8 +74,10 @@ def shingles(words: list[str], size: int) -> set[tuple[str, ...]]:
     return {tuple(words[i:i + size]) for i in range(len(words) - size + 1)}
 
 
-def boilerplate_spans(bundles, settings: BoilerplateConfig) -> dict[str, list[tuple[int, int]]]:
-    """Character ranges of boilerplate sentences, per transcript version."""
+def boilerplate_spans(bundles, settings: BoilerplateConfig,
+                      spans: dict[str, list[tuple[int, int]]] | None = None) -> dict[str, list[tuple[int, int]]]:
+    """Character ranges of boilerplate sentences, per transcript version. ``spans`` are the sentences
+    of each transcript version (sentences.transcript_spans); without them the text is split here."""
     def group(bundle):
         return bundle.episode.facets.get(settings.group_by_facet) if settings.group_by_facet else None
 
@@ -87,7 +89,9 @@ def boilerplate_spans(bundles, settings: BoilerplateConfig) -> dict[str, list[tu
         key = group(bundle)
         sizes[key] += 1
         rows = []
-        for start, end in sentences(transcript, bundle.episode.language):
+        units = spans[transcript.transcript_version_id] if spans is not None else \
+            sentences(transcript, bundle.episode.language)
+        for start, end in units:
             words = [w.casefold() for w in WORD.findall(transcript.text[start:end])]
             found = shingles(words, settings.shingle_words) if len(words) >= settings.min_sentence_words else set()
             rows.append((start, end, found))
@@ -108,7 +112,18 @@ def inside(spans: list[tuple[int, int]], start: int, end: int) -> bool:
     return any(a <= start and end <= b for a, b in spans)
 
 
-def generic_entities(entities, settings: GenericConfig) -> set[str]:
+def case_attested(assignments, mentions, reliable_transcripts: set[str]) -> set[str]:
+    """Corpus entities named at least once in a transcript whose capitalisation can be relied on
+    (sentences.capitalisation). Only for them does a spelling without capitals mean anything: in a
+    transcript written all in lowercase every name is lowercase."""
+    reliable = {m.mention_id for m in mentions if m.transcript_version_id in reliable_transcripts}
+    return {a.corpus_entity_id for a in assignments if a.mention_id in reliable}
+
+
+def generic_entities(entities, settings: GenericConfig, attested: set[str] | None = None) -> set[str]:
+    """Entities of a name type spelled without any capital. With ``attested`` (case_attested), only
+    entities named in a transcript with reliable capitals are judged; the others are not generic."""
     return {entity.corpus_entity_id for entity in entities
-            if entity.type in settings.proper_name_types and not any(
+            if entity.type in settings.proper_name_types
+            and (attested is None or entity.corpus_entity_id in attested) and not any(
                 character.isupper() for surface in entity.observed_surfaces for character in surface)}

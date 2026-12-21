@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "base_iri": "https://spoken-record.example/oyc/",
+  "include_text": null,
+  "okf": {
+    "description": "People, ideas, works, schools, places and periods discussed in two philosophy courses of Open Yale Courses (PHIL 176, Death, Shelly Kagan; PHIL 181, Philosophy and the Science of Human Nature, Tamar Gendler), with what the lectures say about them and the passages they say it in. The transcripts are licensed by Yale University under CC BY-NC-SA 3.0.",
+    "license": "CC-BY-NC-SA-3.0",
+    "associations_per_entity": 12,
+    "evidence_per_relation": 3
+  }
+}

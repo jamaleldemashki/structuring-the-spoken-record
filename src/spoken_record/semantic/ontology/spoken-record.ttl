@@ -1,0 +1,375 @@
+# The Spoken Record ontology: what a podcast archive turned into evidence-bound knowledge holds.
+#
+# A lightweight OWL 2 ontology (RDF 1.1 Turtle). It names the kinds of resource the semantic
+# export writes and the properties between them; the constraints are in shapes.ttl (SHACL), not
+# here, so nothing is inferred from them. Domain terms (the entity types and predicates of one
+# archive) are generated from its settings into vocabulary.ttl of each export.
+#
+# Three rules shape it (ADR-0026):
+# 1. A statement found in a transcript is an assertion resource with its evidence, verdict and
+#    provenance; no direct triple between two entities says it is true.
+# 2. Statistical association (co-occurrence, qualified "discussed together", passage similarity)
+#    is disjoint from assertion: proximity never becomes a statement.
+# 3. An entity is a topic of the archive; a link to Wikidata is a separate, qualified resource,
+#    and only a reviewed one is an exact match. owl:sameAs is never used.
+
+@prefix sr: <https://spoken-record.example/ontology#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+@prefix oa: <http://www.w3.org/ns/oa#> .
+@prefix dcterms: <http://purl.org/dc/terms/> .
+@prefix schema: <https://schema.org/> .
+
+<https://spoken-record.example/ontology> a owl:Ontology ;
+    owl:versionIRI <https://spoken-record.example/ontology/1.1.0> ;
+    owl:versionInfo "1.1.0" ;
+    owl:priorVersion <https://spoken-record.example/ontology/1.0.0> ;
+    skos:changeNote "1.1.0 adds what Phase 4 records: the checks after the merge (sr:validationStatus), the discourse function of each piece of evidence, bounded claims with their propositions, and relations between ideas. Nothing of 1.0.0 changed meaning; sr:attributedTo now applies to any assertion."@en ;
+    rdfs:label "Spoken Record ontology"@en ;
+    dcterms:description "Podcast archives as episodes, transcripts, passages and sentences; the entities they mention; statements found in them with evidence, verification and provenance; and statistical associations kept apart from statements."@en ;
+    rdfs:comment "The namespace is a placeholder (the reserved .example domain) until a persistent one is registered; see docs/adr/0026."@en .
+
+# ---------------------------------------------------------------------------------------------
+# Source: podcast, episode, transcript and its units
+
+sr:Podcast a owl:Class ; rdfs:subClassOf schema:PodcastSeries ;
+    rdfs:label "Podcast"@en ; skos:definition "An archive of episodes processed together (one corpus)."@en .
+sr:Episode a owl:Class ; rdfs:subClassOf schema:PodcastEpisode ;
+    rdfs:label "Episode"@en ; skos:definition "One recording of the podcast."@en .
+sr:TranscriptVersion a owl:Class ; rdfs:subClassOf prov:Entity ;
+    rdfs:label "Transcript version"@en ;
+    skos:definition "One transcript text of an episode, identified by the hash of its source file. Every offset of the export counts Unicode code points in this text, start included, end excluded, as oa:TextPositionSelector does."@en .
+sr:SourceSegment a owl:Class ; rdfs:subClassOf sr:TextSpan ;
+    rdfs:label "Source segment"@en ; skos:definition "A timed unit as the transcript file gives it (a Whisper segment, a subtitle cue)."@en .
+sr:Sentence a owl:Class ; rdfs:subClassOf sr:TextSpan ;
+    rdfs:label "Sentence"@en ; skos:definition "A sentence of the transcript's sentence index, inside one passage."@en .
+sr:Passage a owl:Class ; rdfs:subClassOf sr:TextSpan ;
+    rdfs:label "Passage"@en ; skos:definition "A reading unit of about 200 words, the unit people are shown and the evidence is cited by."@en .
+sr:Speaker a owl:Class ; rdfs:subClassOf prov:Agent ;
+    rdfs:label "Speaker"@en ;
+    skos:definition "A voice in one episode, known by the label the transcript gives it. A speaker is not an entity: the person speaking and a person discussed are kept apart, and no speaker is linked to an entity automatically."@en .
+sr:SpeakerTurn a owl:Class ;
+    rdfs:label "Speaker turn"@en ; skos:definition "Consecutive sentences of one speaker."@en .
+sr:TextSpan a owl:Class ; rdfs:subClassOf oa:TextPositionSelector ;
+    rdfs:label "Text span"@en ; skos:definition "A range of a transcript version, given by oa:start and oa:end."@en .
+sr:BoilerplateSpan a owl:Class ; rdfs:subClassOf sr:TextSpan ;
+    rdfs:label "Boilerplate"@en ;
+    skos:definition "An intro, sponsor line or sign-off that recurs across episodes. Mentions inside it are not evidence."@en .
+sr:Mention a owl:Class ; rdfs:subClassOf sr:TextSpan ;
+    rdfs:label "Mention"@en ; skos:definition "A span of text the mention model took to name something, with the type it gave."@en .
+
+# ---------------------------------------------------------------------------------------------
+# Entities and their external identifiers
+
+sr:Entity a owl:Class ;
+    rdfs:label "Entity"@en ;
+    skos:definition "A topic of the archive: one referent the mentions were resolved to. The export's vocabulary adds one subclass per entity type of the archive. Its identity can be provisional or unresolved (sr:resolutionStatus)."@en .
+sr:MergedEntity a owl:Class ;
+    rdfs:label "Merged entity"@en ;
+    skos:definition "The identifier of an entity that was merged into another (sr:mergedInto), kept so an earlier reference still leads somewhere. Not itself an entity."@en .
+sr:ExternalIdentifier a owl:Class ; rdfs:subClassOf prov:Entity ;
+    rdfs:label "External identifier"@en ;
+    skos:definition "The decision linking an entity to an item of an external knowledge base (Wikidata), with its status, confidence and candidates. The entity and the item stay different resources."@en .
+sr:LinkCandidate a owl:Class ;
+    rdfs:label "Link candidate"@en ; skos:definition "An item the linker considered for an entity, with its score."@en .
+sr:ExternalMetadata a owl:Class ; rdfs:subClassOf prov:Entity ;
+    rdfs:label "External metadata"@en ;
+    skos:definition "Facts taken from an external knowledge base (lifespans), attributed to their source item. Not something the podcast says."@en .
+
+# ---------------------------------------------------------------------------------------------
+# Statements: assertions with evidence, verification and attribution
+
+sr:Assertion a owl:Class ; rdfs:subClassOf prov:Entity ;
+    rdfs:label "Assertion"@en ;
+    skos:definition "A statement found in the transcripts, as a resource of its own: what is stated (subject, predicate, object), where (evidence), how it was checked (verification) and by what process (provenance). That an assertion exists says only that the system found it; its verdict says whether the evidence supports it."@en .
+sr:RelationAssertion a owl:Class ; rdfs:subClassOf sr:Assertion ;
+    rdfs:label "Semantic relationship"@en ; skos:definition "An assertion of a named predicate between two entities."@en .
+sr:HistoricalRelationship a owl:Class ; rdfs:subClassOf sr:RelationAssertion ;
+    rdfs:label "Historical relationship"@en ; skos:definition "Teaching, influence, founding: relations between people, schools and works in history."@en .
+sr:BibliographicalRelationship a owl:Class ; rdfs:subClassOf sr:RelationAssertion ;
+    rdfs:label "Bibliographical relationship"@en ; skos:definition "Writing, attribution, commentary, translation, subject of a work."@en .
+sr:AttributedClaim a owl:Class ; rdfs:subClassOf sr:RelationAssertion ;
+    rdfs:label "Attributed claim"@en ;
+    skos:definition "A position on an idea attributed to a thinker (sr:attributedTo), as the podcast reports it: the thinker's position, in the narrator's account, not a fact about the idea."@en .
+sr:Agreement a owl:Class ; rdfs:subClassOf sr:RelationAssertion ;
+    rdfs:label "Agreement"@en ; skos:definition "Two thinkers holding the same view."@en .
+sr:Disagreement a owl:Class ; rdfs:subClassOf sr:RelationAssertion ;
+    rdfs:label "Disagreement"@en ; skos:definition "A thinker arguing against another thinker, school or work."@en .
+sr:RhetoricalComparison a owl:Class ; rdfs:subClassOf sr:RelationAssertion ;
+    rdfs:label "Rhetorical comparison"@en ; skos:definition "An analogy or comparison drawn in the discussion. No predicate of this kind is extracted: a comparison is recorded as the discourse function of the evidence it occurs in (sr:discourseFunction)."@en .
+sr:ConceptRelation a owl:Class ; rdfs:subClassOf sr:RelationAssertion ;
+    rdfs:label "Relation between ideas"@en ;
+    skos:definition "A relation between two ideas that a bounded claim states (sr:fromClaim): one causes the other, or one is a necessary condition of the other. It is the position of the claim's source (sr:attributedTo), not a fact about the ideas. Experimental."@en .
+sr:BoundedClaim a owl:Class ; rdfs:subClassOf sr:Assertion ;
+    rdfs:label "Bounded claim"@en ;
+    skos:definition "A claim of one of three bounded forms that a sentence attributes to a thinker or to the narrator: that one thing causes another, that one thing is a necessary condition of another (never that it is sufficient), or a stance on a proposition (agreeing with someone that ..., never agreement in general). It keeps the proposition as the sentence words it."@en .
+sr:ClaimSlot a owl:Class ; rdfs:subClassOf sr:TextSpan ;
+    rdfs:label "Part of a claim"@en ; skos:definition "The words of one part of a bounded claim (cause, effect, condition, conditioned, proposition), with the entities named in them (sr:about)."@en .
+sr:ModelGeneratedAssertion a owl:Class ; rdfs:subClassOf sr:Assertion ;
+    rdfs:label "Model-generated assertion"@en ; skos:definition "An assertion proposed and checked by models, not by a person."@en .
+sr:HumanReviewedAssertion a owl:Class ; rdfs:subClassOf sr:Assertion ;
+    rdfs:label "Human-reviewed assertion"@en ; skos:definition "An assertion a person has checked (sr:reviewedBy)."@en .
+sr:PhilosophicalProposition a owl:Class ;
+    rdfs:label "Philosophical proposition"@en ;
+    skos:definition "The content of a claim (\"the soul is immortal\"), which thinkers can hold, reject or argue about, as the words of one sentence (sr:text, oa:start, oa:end). Two claims with the same words keep two propositions: nothing is normalised or merged."@en .
+sr:Stance a owl:Class ;
+    rdfs:label "Stance"@en ; skos:definition "What an attributed claim says about the thinker's position on the idea."@en .
+sr:EvidenceSpan a owl:Class ; rdfs:subClassOf sr:TextSpan ;
+    rdfs:label "Evidence span"@en ;
+    skos:definition "The context a statement was found in: one passage range, the words that named its subject and object, and the result of checking it."@en .
+sr:VerificationResult a owl:Class ;
+    rdfs:label "Verification result"@en ;
+    skos:definition "The outcome of checking an evidence span (entailment scores) or an assertion (its verdict over all its evidence)."@en .
+
+# ---------------------------------------------------------------------------------------------
+# Statistical association, disjoint from assertion
+
+sr:StatisticalAssociation a owl:Class ;
+    rdfs:label "Statistical association"@en ;
+    skos:definition "Two things that occur together or look alike. It states nothing about how they are related."@en ;
+    owl:disjointWith sr:Assertion .
+sr:CoOccurrence a owl:Class ; rdfs:subClassOf sr:StatisticalAssociation ;
+    rdfs:label "Raw co-occurrence"@en ; skos:definition "Two entities named in the same passages, with counts."@en .
+sr:ContextualAssociation a owl:Class ; rdfs:subClassOf sr:StatisticalAssociation ;
+    rdfs:label "Qualified contextual association"@en ;
+    skos:definition "A co-occurrence graded by how close the two names are (close, adjacent, repeated, unknown, weak) under a versioned policy: what the app draws as \"discussed together\"."@en .
+sr:PassageSimilarity a owl:Class ; rdfs:subClassOf sr:StatisticalAssociation ;
+    rdfs:label "Semantic similarity"@en ; skos:definition "A passage ranked close to another by sentence embeddings."@en .
+
+# ---------------------------------------------------------------------------------------------
+# Provenance
+
+sr:ExtractionActivity a owl:Class ; rdfs:subClassOf prov:Activity ;
+    rdfs:label "Extraction activity"@en ; skos:definition "One step of the pipeline in one build, with the settings it used."@en .
+sr:HumanReview a owl:Class ; rdfs:subClassOf prov:Activity ;
+    rdfs:label "Human review"@en ; skos:definition "Decisions a person made and the build read (reviewed aliases, reviewed Wikidata items)."@en .
+sr:Model a owl:Class ; rdfs:subClassOf prov:SoftwareAgent ;
+    rdfs:label "Model"@en ; skos:definition "A pretrained model at a pinned revision."@en .
+sr:Pipeline a owl:Class ; rdfs:subClassOf prov:SoftwareAgent ;
+    rdfs:label "Pipeline"@en ; skos:definition "The spoken-record code at one version."@en .
+sr:Build a owl:Class ; rdfs:subClassOf prov:Entity ;
+    rdfs:label "Build"@en ; skos:definition "One immutable corpus build all resources of an export come from."@en .
+
+# ---------------------------------------------------------------------------------------------
+# Controlled values
+
+sr:Predicate a owl:Class ; rdfs:subClassOf skos:Concept ;
+    rdfs:label "Predicate"@en ; skos:definition "A named relation of the archive's predicate registry."@en .
+sr:Verdict a owl:Class ; rdfs:label "Verdict"@en .
+sr:supported a sr:Verdict ; rdfs:label "supported"@en ; skos:definition "The evidence entails the statement."@en .
+sr:contradicted a sr:Verdict ; rdfs:label "contradicted"@en ; skos:definition "The evidence contradicts the hypothesis. This is not a stated denial."@en .
+sr:abstain a sr:Verdict ; rdfs:label "abstained"@en ; skos:definition "Not enough evidence either way, or conflicting evidence; the statement is not shown."@en .
+sr:Qualification a owl:Class ; rdfs:label "Qualification"@en .
+sr:close a sr:Qualification ; rdfs:label "close"@en ; skos:definition "Named in the same sentence of a shared passage."@en .
+sr:adjacent a sr:Qualification ; rdfs:label "adjacent"@en ; skos:definition "Named in neighbouring sentences."@en .
+sr:repeated a sr:Qualification ; rdfs:label "repeated"@en ; skos:definition "Named together in several passages."@en .
+sr:unknown a sr:Qualification ; rdfs:label "unknown"@en ; skos:definition "The distance could not be measured (no sentence boundaries)."@en .
+sr:weak a sr:Qualification ; rdfs:label "weak"@en ; skos:definition "Named once, far apart."@en .
+sr:supportive a sr:Stance ; rdfs:label "supportive"@en .
+sr:critical a sr:Stance ; rdfs:label "critical"@en .
+sr:introduced a sr:Stance ; rdfs:label "introduced"@en ; skos:definition "The thinker put the idea forward."@en .
+sr:unspecified a sr:Stance ; rdfs:label "unspecified"@en ; skos:definition "A view on the idea, neither for nor against."@en .
+sr:LinkStatus a owl:Class ; rdfs:label "Link status"@en .
+sr:linked a sr:LinkStatus ; rdfs:label "linked"@en .
+sr:ambiguous a sr:LinkStatus ; rdfs:label "ambiguous"@en .
+sr:nil a sr:LinkStatus ; rdfs:label "no matching item"@en .
+sr:not_attempted a sr:LinkStatus ; rdfs:label "not attempted"@en .
+sr:ResolutionStatus a owl:Class ; rdfs:label "Resolution status"@en .
+sr:provisional a sr:ResolutionStatus ; rdfs:label "provisional"@en ; skos:definition "Resolved by rules or models, not reviewed."@en .
+sr:unresolved a sr:ResolutionStatus ; rdfs:label "unresolved"@en ; skos:definition "The rules abstained: the identity is open."@en .
+sr:reviewed a sr:ResolutionStatus ; rdfs:label "reviewed"@en ; skos:definition "A person decided the identity."@en .
+sr:holds a sr:Stance ; rdfs:label "holds"@en ; skos:definition "The source holds that the proposition is true."@en .
+sr:doesNotHold a sr:Stance ; rdfs:label "does not hold"@en ; skos:definition "The source holds that the proposition is false."@en .
+sr:agrees a sr:Stance ; rdfs:label "agrees"@en ; skos:definition "The source agrees with another (sr:otherParty) about the proposition."@en .
+sr:disagrees a sr:Stance ; rdfs:label "disagrees"@en ; skos:definition "The source disagrees with another (sr:otherParty) about the proposition."@en .
+sr:accepts a sr:Stance ; rdfs:label "accepts"@en .
+sr:rejects a sr:Stance ; rdfs:label "rejects"@en .
+sr:ClaimFamily a owl:Class ; rdfs:label "Claim family"@en .
+sr:attributedCausation a sr:ClaimFamily ; rdfs:label "attributed causation"@en ; skos:definition "That one thing causes or brings about another, according to the source."@en .
+sr:necessaryCondition a sr:ClaimFamily ; rdfs:label "necessary condition"@en ; skos:definition "That one thing is needed for another, according to the source. Never read as sufficient."@en .
+sr:propositionStance a sr:ClaimFamily ; rdfs:label "stance on a proposition"@en ; skos:definition "Agreeing, disagreeing, accepting or rejecting one proposition."@en .
+sr:ValidationStatus a owl:Class ; rdfs:label "Validation status"@en ;
+    skos:definition "What the checks after the merge decided about a statement NLI supported: types, lifetimes and what the sentences do with it."@en .
+sr:asserted a sr:ValidationStatus ; rdfs:label "asserted"@en ; skos:definition "No check failed: the app shows the statement."@en .
+sr:withheld a sr:ValidationStatus ; rdfs:label "withheld"@en ; skos:definition "NLI supported it, but a check failed (sr:validationReason). It is kept for inspection and not shown as a statement."@en .
+sr:notSupported a sr:ValidationStatus ; rdfs:label "not supported"@en ; skos:definition "NLI did not support it; the checks after the merge do not apply."@en .
+sr:CheckReason a owl:Class ; rdfs:label "Reason a check failed"@en .
+sr:endpointType a sr:CheckReason ; rdfs:label "endpoint type"@en ; skos:definition "An end has a type the predicate does not allow, often after a merge by Wikidata item."@en .
+sr:chronology a sr:CheckReason ; rdfs:label "chronology"@en ; skos:definition "The lifetimes contradict the predicate's restriction of time, with uncertain dates widened."@en .
+sr:discourse a sr:CheckReason ; rdfs:label "discourse"@en ; skos:definition "No supported evidence states it: each is an analogy, a comparison, an example, an item of a list, an objection or a negation, names one referent twice, or gives someone else's idea."@en .
+sr:DiscourseFunction a owl:Class ; rdfs:label "Discourse function"@en ;
+    skos:definition "What the sentence of a piece of evidence does with the two it names, from its syntax and, for a comparison, a second NLI hypothesis. A machine reading, not certain."@en .
+sr:historicalAssertion a sr:DiscourseFunction ; rdfs:label "historical assertion"@en .
+sr:philosophicalAttribution a sr:DiscourseFunction ; rdfs:label "philosophical attribution"@en .
+sr:narratorInterpretation a sr:DiscourseFunction ; rdfs:label "narrator's interpretation"@en .
+sr:analogy a sr:DiscourseFunction ; rdfs:label "analogy"@en .
+sr:rhetoricalComparison a sr:DiscourseFunction ; rdfs:label "rhetorical comparison"@en .
+sr:quotation a sr:DiscourseFunction ; rdfs:label "quotation"@en .
+sr:enumeration a sr:DiscourseFunction ; rdfs:label "enumeration"@en .
+sr:hypotheticalExample a sr:DiscourseFunction ; rdfs:label "hypothetical example"@en .
+sr:negation a sr:DiscourseFunction ; rdfs:label "negation"@en .
+sr:objection a sr:DiscourseFunction ; rdfs:label "objection"@en .
+sr:reportedDisagreement a sr:DiscourseFunction ; rdfs:label "reported disagreement"@en .
+sr:EndpointKind a owl:Class ; rdfs:label "Endpoint kind"@en .
+sr:named a sr:EndpointKind ; rdfs:label "named"@en ; skos:definition "The entity is named in the evidence."@en .
+sr:pronoun a sr:EndpointKind ; rdfs:label "pronoun"@en ; skos:definition "The entity is referred to by a pronoun, resolved by coreference."@en .
+
+# ---------------------------------------------------------------------------------------------
+# Object properties
+
+sr:podcast a owl:ObjectProperty ; rdfs:range sr:Podcast ; rdfs:label "podcast"@en .
+sr:episode a owl:ObjectProperty ; rdfs:range sr:Episode ; rdfs:label "in episode"@en .
+sr:transcriptVersion a owl:ObjectProperty ; rdfs:range sr:TranscriptVersion ; rdfs:label "in transcript version"@en .
+sr:passage a owl:ObjectProperty ; rdfs:range sr:Passage ; rdfs:label "in passage"@en .
+sr:sentence a owl:ObjectProperty ; rdfs:range sr:Sentence ; rdfs:label "in sentence"@en .
+sr:speaker a owl:ObjectProperty ; rdfs:range sr:Speaker ; rdfs:label "speaker"@en .
+sr:speakerTurn a owl:ObjectProperty ; rdfs:range sr:SpeakerTurn ; rdfs:label "in speaker turn"@en .
+sr:denotes a owl:ObjectProperty ; rdfs:domain sr:Mention ; rdfs:range sr:Entity ; rdfs:label "denotes"@en .
+sr:discussedIn a owl:ObjectProperty ; rdfs:domain sr:Entity ; rdfs:range sr:Episode ;
+    rdfs:label "discussed in"@en ; skos:definition "The entity is mentioned in the episode, outside boilerplate."@en .
+sr:mergedInto a owl:ObjectProperty ; rdfs:domain sr:MergedEntity ; rdfs:range sr:Entity ; rdfs:label "merged into"@en .
+sr:externalIdentifier a owl:ObjectProperty ; rdfs:range sr:ExternalIdentifier ; rdfs:label "external identifier"@en .
+sr:item a owl:ObjectProperty ; rdfs:label "external item"@en ; skos:definition "The item of the external knowledge base."@en .
+sr:candidate a owl:ObjectProperty ; rdfs:range sr:LinkCandidate ; rdfs:label "candidate"@en .
+sr:linkStatus a owl:ObjectProperty ; rdfs:range sr:LinkStatus ; rdfs:label "link status"@en .
+sr:resolutionStatus a owl:ObjectProperty ; rdfs:range sr:ResolutionStatus ; rdfs:label "resolution status"@en .
+sr:externalMetadata a owl:ObjectProperty ; rdfs:range sr:ExternalMetadata ; rdfs:label "external metadata"@en .
+sr:subject a owl:ObjectProperty ; rdfs:range sr:Entity ; rdfs:label "subject"@en .
+sr:predicate a owl:ObjectProperty ; rdfs:range sr:Predicate ; rdfs:label "predicate"@en .
+sr:object a owl:ObjectProperty ; rdfs:range sr:Entity ; rdfs:label "object"@en .
+sr:attributedTo a owl:ObjectProperty ; rdfs:domain sr:Assertion ; rdfs:range sr:Entity ;
+    rdfs:label "attributed to"@en ; skos:definition "The thinker whose position the statement gives: the subject of an attributed claim, the source of a bounded claim or of a relation between ideas."@en .
+sr:otherParty a owl:ObjectProperty ; rdfs:domain sr:BoundedClaim ; rdfs:range sr:Entity ;
+    rdfs:label "other party"@en ; skos:definition "Whom the source agrees or disagrees with about the proposition."@en .
+sr:fromClaim a owl:ObjectProperty ; rdfs:domain sr:ConceptRelation ; rdfs:range sr:BoundedClaim ; rdfs:label "from the claim"@en .
+sr:claimFamily a owl:ObjectProperty ; rdfs:range sr:ClaimFamily ; rdfs:label "claim family"@en .
+sr:slot a owl:ObjectProperty ; rdfs:domain sr:BoundedClaim ; rdfs:range sr:ClaimSlot ; rdfs:label "part"@en .
+sr:about a owl:ObjectProperty ; rdfs:domain sr:ClaimSlot ; rdfs:range sr:Entity ; rdfs:label "names"@en .
+sr:validationStatus a owl:ObjectProperty ; rdfs:domain sr:Assertion ; rdfs:range sr:ValidationStatus ; rdfs:label "validation status"@en .
+sr:validationReason a owl:ObjectProperty ; rdfs:domain sr:Assertion ; rdfs:range sr:CheckReason ; rdfs:label "failed check"@en .
+sr:discourseFunction a owl:ObjectProperty ; rdfs:range sr:DiscourseFunction ; rdfs:label "discourse function"@en .
+sr:stance a owl:ObjectProperty ; rdfs:range sr:Stance ; rdfs:label "stance"@en .
+sr:proposition a owl:ObjectProperty ; rdfs:range sr:PhilosophicalProposition ; rdfs:label "proposition"@en .
+sr:statedIn a owl:ObjectProperty ; rdfs:domain sr:Assertion ; rdfs:range sr:Episode ;
+    rdfs:label "stated in"@en ;
+    skos:definition "An episode whose transcript the assertion was found in: the source its interpretation is bound to."@en .
+sr:statedBy a owl:ObjectProperty ; rdfs:domain sr:Assertion ; rdfs:range sr:Speaker ;
+    rdfs:label "stated by"@en ; skos:definition "The speaker of the evidence, when the transcript names speakers."@en .
+sr:evidence a owl:ObjectProperty ; rdfs:range sr:EvidenceSpan ; rdfs:label "evidence"@en .
+sr:verification a owl:ObjectProperty ; rdfs:range sr:VerificationResult ; rdfs:label "verification"@en .
+sr:verdict a owl:ObjectProperty ; rdfs:range sr:Verdict ; rdfs:label "verdict"@en .
+sr:subjectEndpoint a owl:ObjectProperty ; rdfs:range sr:EndpointKind ; rdfs:label "subject named by"@en .
+sr:objectEndpoint a owl:ObjectProperty ; rdfs:range sr:EndpointKind ; rdfs:label "object named by"@en .
+sr:member a owl:ObjectProperty ; rdfs:domain sr:StatisticalAssociation ; rdfs:label "member"@en ;
+    skos:definition "One of the two entities of an unordered pair."@en .
+sr:sharedPassage a owl:ObjectProperty ; rdfs:range sr:Passage ; rdfs:label "shared passage"@en .
+sr:qualifies a owl:ObjectProperty ; rdfs:domain sr:ContextualAssociation ; rdfs:range sr:CoOccurrence ; rdfs:label "qualifies"@en .
+sr:qualification a owl:ObjectProperty ; rdfs:range sr:Qualification ; rdfs:label "qualification"@en .
+sr:sourcePassage a owl:ObjectProperty ; rdfs:domain sr:PassageSimilarity ; rdfs:range sr:Passage ; rdfs:label "source passage"@en .
+sr:targetPassage a owl:ObjectProperty ; rdfs:domain sr:PassageSimilarity ; rdfs:range sr:Passage ; rdfs:label "target passage"@en .
+sr:sharedEntity a owl:ObjectProperty ; rdfs:range sr:Entity ; rdfs:label "shared entity"@en .
+sr:reviewedBy a owl:ObjectProperty ; rdfs:range sr:HumanReview ; rdfs:label "reviewed by"@en .
+sr:subjectType a owl:ObjectProperty ; rdfs:domain sr:Predicate ; rdfs:label "subject type"@en .
+sr:objectType a owl:ObjectProperty ; rdfs:domain sr:Predicate ; rdfs:label "object type"@en .
+sr:category a owl:ObjectProperty ; rdfs:domain sr:Predicate ; rdfs:label "kind of statement"@en ;
+    skos:definition "The assertion class a statement of the predicate belongs to."@en .
+sr:wikidataProperty a owl:ObjectProperty ; rdfs:domain sr:Predicate ; rdfs:label "closest Wikidata property"@en .
+sr:build a owl:ObjectProperty ; rdfs:range sr:Build ; rdfs:label "build"@en .
+
+# ---------------------------------------------------------------------------------------------
+# Datatype properties
+
+sr:identifier a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "identifier"@en ;
+    skos:definition "The record id the resource has in the build (ep-, p-, ce-, ra- ...)."@en .
+sr:text a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "text"@en .
+sr:code a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "episode code"@en .
+sr:subjectText a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "words naming the subject"@en .
+sr:objectText a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "words naming the object"@en .
+sr:role a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "role"@en ;
+    skos:definition "A name used as an example rather than discussed for itself (ADR-0019)."@en .
+sr:flaggedForReview a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "flagged for review"@en ;
+    skos:definition "Why the automatic identity check asks a person to look at the entity. Not a human decision."@en .
+sr:excludedFromViews a owl:DatatypeProperty ; rdfs:range xsd:boolean ; rdfs:label "left out of the views"@en .
+sr:living a owl:DatatypeProperty ; rdfs:range xsd:boolean ; rdfs:label "living"@en .
+sr:margin a owl:DatatypeProperty ; rdfs:range xsd:double ; rdfs:label "margin to the next candidate"@en .
+sr:supportedConfidence a owl:DatatypeProperty ; rdfs:range xsd:double ; rdfs:label "confidence of the supported evidence"@en .
+sr:lineage a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "line of thought"@en ;
+    skos:definition "builds_on or against, for the views that draw lines between thinkers."@en .
+sr:index a owl:DatatypeProperty ; rdfs:range xsd:integer ; rdfs:label "position"@en .
+sr:length a owl:DatatypeProperty ; rdfs:range xsd:integer ; rdfs:label "length in code points"@en .
+sr:startSeconds a owl:DatatypeProperty ; rdfs:range xsd:decimal ; rdfs:label "start (seconds)"@en .
+sr:endSeconds a owl:DatatypeProperty ; rdfs:range xsd:decimal ; rdfs:label "end (seconds)"@en .
+sr:timingPrecision a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "timing precision"@en .
+sr:audio a owl:DatatypeProperty ; rdfs:range xsd:anyURI ; rdfs:label "audio"@en .
+sr:sha256 a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "SHA-256"@en .
+sr:processingLanguage a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "processing language"@en .
+sr:speakerLabel a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "speaker label"@en .
+sr:mentionType a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "type given by the model"@en .
+sr:surface a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "words"@en .
+sr:boilerplate a owl:DatatypeProperty ; rdfs:range xsd:boolean ; rdfs:label "in boilerplate"@en .
+sr:generic a owl:DatatypeProperty ; rdfs:range xsd:boolean ; rdfs:label "generic term"@en .
+sr:mentionCount a owl:DatatypeProperty ; rdfs:range xsd:integer ; rdfs:label "mentions"@en .
+sr:resolutionMethod a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "resolution method"@en .
+sr:identityBasis a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "identity basis"@en ;
+    skos:definition "What the entity id was derived from (registry key): exact and reviewed keys stay the same when episodes are added, automatic merges may not."@en .
+sr:confidence a owl:DatatypeProperty ; rdfs:range xsd:double ; rdfs:label "confidence"@en ;
+    skos:definition "A model score between 0 and 1. Not a calibrated probability."@en .
+sr:score a owl:DatatypeProperty ; rdfs:range xsd:double ; rdfs:label "score"@en .
+sr:entailment a owl:DatatypeProperty ; rdfs:range xsd:double ; rdfs:label "entailment"@en .
+sr:contradiction a owl:DatatypeProperty ; rdfs:range xsd:double ; rdfs:label "contradiction"@en .
+sr:reverseEntailment a owl:DatatypeProperty ; rdfs:range xsd:double ; rdfs:label "entailment of the reverse"@en .
+sr:reason a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "reason"@en .
+sr:dependsOnCoreference a owl:DatatypeProperty ; rdfs:range xsd:boolean ; rdfs:label "rests on a pronoun"@en .
+sr:count a owl:DatatypeProperty ; rdfs:range xsd:integer ; rdfs:label "shared passages"@en .
+sr:episodeCount a owl:DatatypeProperty ; rdfs:range xsd:integer ; rdfs:label "episodes"@en .
+sr:pmi a owl:DatatypeProperty ; rdfs:range xsd:double ; rdfs:label "pointwise mutual information"@en .
+sr:closestSentenceGap a owl:DatatypeProperty ; rdfs:range xsd:integer ; rdfs:label "closest sentence gap"@en .
+sr:rank a owl:DatatypeProperty ; rdfs:range xsd:integer ; rdfs:label "rank"@en .
+sr:method a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "method"@en .
+sr:policy a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "policy"@en .
+sr:eligible a owl:DatatypeProperty ; rdfs:range xsd:boolean ; rdfs:label "may be drawn"@en ;
+    skos:definition "The association's qualification lets normal exploration draw it (every qualification but weak)."@en .
+sr:shownInApp a owl:DatatypeProperty ; rdfs:range xsd:boolean ; rdfs:label "shown in the app"@en ;
+    skos:definition "The app data of the same build shows the statement as a named relation."@en .
+sr:lifeStart a owl:DatatypeProperty ; rdfs:range xsd:integer ; rdfs:label "life start (year)"@en ;
+    skos:definition "Year as the enrichment record holds it from the external item; negative before the common era."@en .
+sr:lifeEnd a owl:DatatypeProperty ; rdfs:range xsd:integer ; rdfs:label "life end (year)"@en .
+sr:isHuman a owl:DatatypeProperty ; rdfs:range xsd:boolean ; rdfs:label "is a human"@en ;
+    skos:definition "The external item is an instance of human (Wikidata Q5), as the enrichment record holds it."@en .
+sr:occupation a owl:ObjectProperty ; rdfs:domain sr:ExternalMetadata ; rdfs:label "occupation"@en ;
+    skos:definition "An occupation the external item states (Wikidata P106)."@en .
+sr:sourceKey a owl:DatatypeProperty ; rdfs:domain sr:Episode ; rdfs:range xsd:string ; rdfs:label "source key"@en ;
+    skos:definition "The key of the episode's transcript file in the corpus."@en .
+sr:approximate a owl:DatatypeProperty ; rdfs:range xsd:boolean ; rdfs:label "approximate"@en .
+sr:basis a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "basis"@en .
+sr:repository a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "repository"@en .
+sr:revision a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "revision"@en .
+sr:settingsSha256 a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "settings SHA-256"@en .
+sr:version a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "version"@en .
+sr:wording a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "wording"@en .
+sr:inverseWording a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "inverse wording"@en .
+sr:directed a owl:DatatypeProperty ; rdfs:range xsd:boolean ; rdfs:label "directed"@en .
+sr:symmetric a owl:DatatypeProperty ; rdfs:range xsd:boolean ; rdfs:label "symmetric"@en .
+sr:extractionExpression a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "extraction expression"@en .
+sr:verificationTemplate a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "verification template"@en .
+sr:wikidataDirection a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "direction on Wikidata"@en .
+sr:minSupportedPassages a owl:DatatypeProperty ; rdfs:range xsd:integer ; rdfs:label "supported passages needed"@en .
+sr:temporalRestriction a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "temporal restriction"@en .
+sr:assertive a owl:DatatypeProperty ; rdfs:range xsd:boolean ; rdfs:label "states it"@en ;
+    skos:definition "The sentence states what it is evidence of: for a piece of evidence, no reason of the discourse check applies; for a bounded claim, its discourse function is one the build's policy counts as stating."@en .
+sr:discourseReason a owl:DatatypeProperty ; rdfs:domain sr:EvidenceSpan ; rdfs:range xsd:string ; rdfs:label "why the piece states nothing"@en .
+sr:claimForm a owl:DatatypeProperty ; rdfs:domain sr:BoundedClaim ; rdfs:range xsd:string ; rdfs:label "form of the claim"@en ;
+    skos:definition "The construction the claim was read from (caused_by, arises_from, no_unless, requires, agrees_that ...)."@en .
+sr:slotRole a owl:DatatypeProperty ; rdfs:domain sr:ClaimSlot ; rdfs:range xsd:string ; rdfs:label "part of the claim"@en .
+sr:narratorClaim a owl:DatatypeProperty ; rdfs:domain sr:BoundedClaim ; rdfs:range xsd:boolean ; rdfs:label "the narrator's own claim"@en .
+sr:polarity a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "polarity"@en .
+sr:qualifier a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "qualifying word"@en ;
+    skos:definition "A hedge, quantifier or modal that qualifies the claim (\"some\", \"basically\", \"may\")."@en .
+sr:experimental a owl:DatatypeProperty ; rdfs:domain sr:Predicate ; rdfs:range xsd:boolean ; rdfs:label "experimental"@en .
+sr:polarityNeutral a owl:DatatypeProperty ; rdfs:domain sr:Predicate ; rdfs:range xsd:boolean ; rdfs:label "a negation still states it"@en .
+sr:displayGroup a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "display group"@en .
+sr:hidden a owl:DatatypeProperty ; rdfs:range xsd:boolean ; rdfs:label "hidden in the app"@en .

@@ -1,0 +1,500 @@
+{
+  "schema_version": 1,
+  "version": "hop-predicates/1",
+  "predicates": [
+    {
+      "id": "view_on",
+      "definition": "The subject holds a position on the object, an idea, without the statement saying for or against it.",
+      "wording": "view on",
+      "inverse_wording": "views of",
+      "subject_types": [
+        "Person",
+        "School"
+      ],
+      "object_types": [
+        "Concept"
+      ],
+      "directed": true,
+      "symmetric": false,
+      "category": "claim",
+      "stance": "unspecified",
+      "extraction": {
+        "prompt_label": "held the view",
+        "wordings": [
+          "argued for",
+          "proposed"
+        ]
+      },
+      "verification": {
+        "template": "{subject} held a view about {object}.",
+        "reverse_check": true
+      },
+      "evidence": {
+        "min_supported_passages": 1,
+        "pronoun_endpoints": true
+      },
+      "display": {
+        "group": "Positions",
+        "hidden": false
+      }
+    },
+    {
+      "id": "rejected",
+      "definition": "The subject argued against the object: an idea, the position of a person or school, or a work.",
+      "wording": "rejected",
+      "inverse_wording": "rejected by",
+      "subject_types": [
+        "Person",
+        "School",
+        "Group"
+      ],
+      "object_types": [
+        "Concept",
+        "Person",
+        "School",
+        "Work"
+      ],
+      "directed": true,
+      "symmetric": false,
+      "category": "claim",
+      "stance": "critical",
+      "lineage": "against",
+      "extraction": {
+        "prompt_label": "rejected",
+        "wordings": [
+          "argued against",
+          "condemned"
+        ]
+      },
+      "verification": {
+        "template": "{subject} rejected {object}.",
+        "reverse_check": true
+      },
+      "evidence": {
+        "min_supported_passages": 1,
+        "pronoun_endpoints": true
+      },
+      "display": {
+        "group": "Positions",
+        "hidden": false
+      }
+    },
+    {
+      "id": "introduced",
+      "definition": "The subject first put the object, an idea, forward or gave it its name.",
+      "wording": "introduced",
+      "inverse_wording": "introduced by",
+      "subject_types": [
+        "Person"
+      ],
+      "object_types": [
+        "Concept"
+      ],
+      "directed": true,
+      "symmetric": false,
+      "category": "claim",
+      "stance": "introduced",
+      "extraction": {
+        "prompt_label": "introduced the idea of",
+        "wordings": [
+          "coined"
+        ]
+      },
+      "verification": {
+        "template": "{subject} introduced {object}.",
+        "reverse_check": true
+      },
+      "evidence": {
+        "min_supported_passages": 1,
+        "pronoun_endpoints": true
+      },
+      "display": {
+        "group": "Positions",
+        "hidden": false
+      }
+    },
+    {
+      "id": "agreed_with",
+      "definition": "The subject and the object held the same view on a question; the statement fixes no order between them.",
+      "wording": "agreed with",
+      "inverse_wording": "agreed with",
+      "subject_types": [
+        "Person",
+        "School"
+      ],
+      "object_types": [
+        "Person",
+        "School"
+      ],
+      "directed": false,
+      "symmetric": true,
+      "category": "agreement",
+      "extraction": {
+        "prompt_label": "agreed with",
+        "wordings": [
+          "sided with"
+        ]
+      },
+      "verification": {
+        "template": "{subject} agreed with {object}.",
+        "reverse_check": false
+      },
+      "evidence": {
+        "min_supported_passages": 1,
+        "pronoun_endpoints": true
+      },
+      "display": {
+        "group": null,
+        "hidden": true
+      }
+    },
+    {
+      "id": "influenced_by",
+      "definition": "The thought of the subject drew on the object, an earlier person, school or work.",
+      "wording": "influenced by",
+      "inverse_wording": "influenced",
+      "subject_types": [
+        "Person",
+        "School",
+        "Work"
+      ],
+      "object_types": [
+        "Person",
+        "School",
+        "Work"
+      ],
+      "directed": true,
+      "symmetric": false,
+      "category": "historical",
+      "lineage": "builds_on",
+      "extraction": {
+        "prompt_label": "influenced by",
+        "wordings": [
+          "drew on"
+        ]
+      },
+      "verification": {
+        "template": "{subject} was influenced by {object}.",
+        "reverse_check": true
+      },
+      "evidence": {
+        "min_supported_passages": 1,
+        "pronoun_endpoints": true
+      },
+      "temporal": {
+        "subject_later": true
+      },
+      "display": {
+        "group": "Lineage",
+        "hidden": false
+      },
+      "external": {
+        "wikidata_property": "P737",
+        "direction": "same"
+      }
+    },
+    {
+      "id": "criticized",
+      "definition": "The subject argued against the object, a person, school or work.",
+      "wording": "criticized",
+      "inverse_wording": "criticized by",
+      "subject_types": [
+        "Person",
+        "School",
+        "Group"
+      ],
+      "object_types": [
+        "Person",
+        "School",
+        "Work"
+      ],
+      "directed": true,
+      "symmetric": false,
+      "category": "disagreement",
+      "lineage": "against",
+      "extraction": {
+        "prompt_label": "criticized",
+        "wordings": [
+          "attacked",
+          "responded to"
+        ]
+      },
+      "verification": {
+        "template": "{subject} criticized {object}.",
+        "reverse_check": true
+      },
+      "evidence": {
+        "min_supported_passages": 1,
+        "pronoun_endpoints": true
+      },
+      "display": {
+        "group": "Lineage",
+        "hidden": false
+      }
+    },
+    {
+      "id": "student_of",
+      "definition": "The subject studied under the object, a teacher.",
+      "wording": "student of",
+      "inverse_wording": "teacher of",
+      "subject_types": [
+        "Person"
+      ],
+      "object_types": [
+        "Person"
+      ],
+      "directed": true,
+      "symmetric": false,
+      "category": "historical",
+      "lineage": "builds_on",
+      "extraction": {
+        "prompt_label": "student of",
+        "wordings": [
+          "taught by"
+        ]
+      },
+      "verification": {
+        "template": "{subject} was a student of {object}.",
+        "reverse_check": true
+      },
+      "evidence": {
+        "min_supported_passages": 1,
+        "pronoun_endpoints": true
+      },
+      "temporal": {
+        "subject_later": true,
+        "overlap": true
+      },
+      "display": {
+        "group": "Lineage",
+        "hidden": false
+      },
+      "external": {
+        "wikidata_property": "P1066",
+        "direction": "same"
+      }
+    },
+    {
+      "id": "authored",
+      "definition": "The subject wrote the object, a work.",
+      "wording": "wrote",
+      "inverse_wording": "written by",
+      "subject_types": [
+        "Person"
+      ],
+      "object_types": [
+        "Work"
+      ],
+      "directed": true,
+      "symmetric": false,
+      "category": "bibliographical",
+      "extraction": {
+        "prompt_label": "author of",
+        "wordings": [
+          "wrote"
+        ]
+      },
+      "verification": {
+        "template": "{subject} wrote {object}.",
+        "reverse_check": true
+      },
+      "evidence": {
+        "min_supported_passages": 1,
+        "pronoun_endpoints": true
+      },
+      "display": {
+        "group": "Texts",
+        "hidden": false
+      },
+      "external": {
+        "wikidata_property": "P50",
+        "direction": "inverse"
+      }
+    },
+    {
+      "id": "attributed_to",
+      "definition": "The subject, a work, is ascribed to the object as its author.",
+      "wording": "attributed to",
+      "inverse_wording": "attributed work",
+      "subject_types": [
+        "Work"
+      ],
+      "object_types": [
+        "Person"
+      ],
+      "directed": true,
+      "symmetric": false,
+      "category": "bibliographical",
+      "extraction": {
+        "prompt_label": "attributed to",
+        "wordings": [
+          "ascribed to"
+        ]
+      },
+      "verification": {
+        "template": "{subject} is attributed to {object}.",
+        "reverse_check": true
+      },
+      "evidence": {
+        "min_supported_passages": 1,
+        "pronoun_endpoints": true
+      },
+      "display": {
+        "group": "Texts",
+        "hidden": false
+      },
+      "external": {
+        "wikidata_property": "P1779",
+        "direction": "same"
+      }
+    },
+    {
+      "id": "commented_on",
+      "definition": "The subject wrote a commentary on the object, a work or the works of a person.",
+      "wording": "commented on",
+      "inverse_wording": "commented on by",
+      "subject_types": [
+        "Person"
+      ],
+      "object_types": [
+        "Work",
+        "Person"
+      ],
+      "directed": true,
+      "symmetric": false,
+      "category": "bibliographical",
+      "lineage": "builds_on",
+      "extraction": {
+        "prompt_label": "wrote a commentary on",
+        "wordings": [
+          "exposition of"
+        ]
+      },
+      "verification": {
+        "template": "{subject} commented on {object}.",
+        "reverse_check": true
+      },
+      "evidence": {
+        "min_supported_passages": 1,
+        "pronoun_endpoints": true
+      },
+      "temporal": {
+        "subject_later": true
+      },
+      "display": {
+        "group": "Texts",
+        "hidden": false
+      }
+    },
+    {
+      "id": "translated",
+      "definition": "The subject translated the object, a work, into another language.",
+      "wording": "translated",
+      "inverse_wording": "translated by",
+      "subject_types": [
+        "Person"
+      ],
+      "object_types": [
+        "Work"
+      ],
+      "directed": true,
+      "symmetric": false,
+      "category": "bibliographical",
+      "extraction": {
+        "prompt_label": "translated",
+        "wordings": []
+      },
+      "verification": {
+        "template": "{subject} translated {object}.",
+        "reverse_check": true
+      },
+      "evidence": {
+        "min_supported_passages": 1,
+        "pronoun_endpoints": true
+      },
+      "display": {
+        "group": "Texts",
+        "hidden": false
+      },
+      "external": {
+        "wikidata_property": "P655",
+        "direction": "inverse"
+      }
+    },
+    {
+      "id": "work_about",
+      "definition": "The subject, a work, deals with the object.",
+      "wording": "is about",
+      "inverse_wording": "subject of",
+      "subject_types": [
+        "Work"
+      ],
+      "object_types": [
+        "Concept",
+        "Person",
+        "School"
+      ],
+      "directed": true,
+      "symmetric": false,
+      "category": "bibliographical",
+      "extraction": {
+        "prompt_label": "is about",
+        "wordings": [
+          "argues that"
+        ]
+      },
+      "verification": {
+        "template": "{subject} is about {object}.",
+        "reverse_check": true
+      },
+      "evidence": {
+        "min_supported_passages": 1,
+        "pronoun_endpoints": true
+      },
+      "display": {
+        "group": "Texts",
+        "hidden": false
+      },
+      "external": {
+        "wikidata_property": "P921",
+        "direction": "same"
+      }
+    },
+    {
+      "id": "founded",
+      "definition": "The subject founded the object, a school or group.",
+      "wording": "founded",
+      "inverse_wording": "founded by",
+      "subject_types": [
+        "Person"
+      ],
+      "object_types": [
+        "School",
+        "Group"
+      ],
+      "directed": true,
+      "symmetric": false,
+      "category": "historical",
+      "extraction": {
+        "prompt_label": "founded",
+        "wordings": []
+      },
+      "verification": {
+        "template": "{subject} founded {object}.",
+        "reverse_check": true
+      },
+      "evidence": {
+        "min_supported_passages": 1,
+        "pronoun_endpoints": true
+      },
+      "display": {
+        "group": "Schools",
+        "hidden": false
+      },
+      "external": {
+        "wikidata_property": "P112",
+        "direction": "inverse"
+      }
+    }
+  ]
+}

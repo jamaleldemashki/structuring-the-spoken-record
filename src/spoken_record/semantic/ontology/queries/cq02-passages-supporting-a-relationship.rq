@@ -1,0 +1,11 @@
+# CQ2 Which passages support a named relationship? (supported assertions, their supported evidence;
+# not the ones the checks after the merge withheld)
+PREFIX sr: <https://spoken-record.example/ontology#>
+PREFIX voc: <%BASE%vocabulary/>
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+
+SELECT DISTINCT ?assertion ?passage WHERE {
+  ?assertion a sr:RelationAssertion ; sr:verification/sr:verdict sr:supported ; sr:evidence ?evidence .
+  ?evidence sr:verification/sr:verdict sr:supported ; sr:passage ?passage .
+  OPTIONAL { ?assertion sr:validationStatus ?status } FILTER (!BOUND(?status) || ?status != sr:withheld)
+}

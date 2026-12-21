@@ -264,7 +264,8 @@ def test_adding_an_episode_only_runs_the_models_on_that_episode(corpus):
     build = update(root, "corpus.json", "HoP 1-2", "two", loaders=loaders(calls), progress=quiet)
     redone = {Path(row["source_path"]).name: row["redone"]
               for row in json.loads((build / "manifest.json").read_bytes())["episodes"]}
-    assert redone == {"HoP001.json": [], "HoP002.json": ["source", "passages", "mentions", "coreference", "graph", "embeddings"]}
+    assert redone == {"HoP001.json": [], "HoP002.json": ["source", "passages", "mentions", "sentences", "coreference", "graph",
+                                                          "embeddings"]}
     assert calls["gliner"] == calls["coreference"] == calls["passage_encoder"] == 1
     entities = json.loads(web_data(root, "two")["entities.json"])
     assert len(next(e for e in entities if e["label"] == "Pāṇini")["episode_ids"]) == 2
@@ -323,7 +324,9 @@ def test_validate_passes_on_a_fresh_build_and_catches_an_edited_file(corpus):
     root, _ = corpus
     build = update(root, "corpus.json", "HoP 1-2", "checked", loaders=loaders(), progress=quiet)
     report = validate_build(root, build)
-    assert report["skipped"] == [] and len(report["checks"]) == 7
+    assert report["skipped"] == [] and len(report["checks"]) == 9
+    assert {"transcript profile redone from the episode folders",
+            "capability manifest redone from the app data"} <= set(report["checks"])
     graph = build / "graph.json"
     graph.write_bytes(graph.read_bytes().replace(b"Synthetic", b"Edited"))
     with pytest.raises(ValueError, match="changed: graph.json"):
@@ -361,8 +364,19 @@ def test_an_older_build_stays_checkable_after_the_settings_change(corpus):
     new = update(root, "corpus.json", "HoP 1-2", "new", loaders=loaders(), progress=quiet)
     assert [row["redone"] for row in json.loads((new / "manifest.json").read_bytes())["episodes"]] == [["graph"]] * 2
     report = validate_build(root, old)
-    assert len(report["checks"]) == 6 and "a later build updated the episode folders" in report["skipped"][0]
+    assert len(report["checks"]) == 7 and "a later build updated the episode folders" in report["skipped"][0]
     assert validate_build(root, new)["skipped"] == []
+
+
+def test_a_build_that_read_one_added_part_but_not_another_finds_its_folder_unchanged(tmp_path):
+    from spoken_record.validate import folder_unchanged
+    parts = {"source": {"key": "a"}, "sentences": {"key": "b"}, "discourse": {"key": "c"}}
+    dump_json(tmp_path / "manifest.json", {"schema_version": 1, "parts": parts})
+    digest = lambda kept: sha256(json.dumps({"schema_version": 1, "parts": {k: parts[k] for k in kept}},
+                                            sort_keys=True).encode())
+    for kept in (["source", "sentences", "discourse"], ["source", "sentences"], ["source"], ["source", "discourse"]):
+        assert folder_unchanged(tmp_path, None, None, tmp_path, digest(kept)), kept
+    assert not folder_unchanged(tmp_path, None, None, tmp_path, digest(["sentences"]))
 
 
 class PronounTagger(FakeModel):

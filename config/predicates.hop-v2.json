@@ -1,0 +1,712 @@
+{
+  "schema_version": 1,
+  "version": "hop-predicates/2",
+  "predicates": [
+    {
+      "id": "view_on",
+      "definition": "The subject holds a position on the object, an idea, without the statement saying for or against it.",
+      "wording": "view on",
+      "inverse_wording": "views of",
+      "subject_types": [
+        "Person",
+        "School"
+      ],
+      "object_types": [
+        "Concept"
+      ],
+      "directed": true,
+      "symmetric": false,
+      "category": "claim",
+      "stance": "unspecified",
+      "extraction": {
+        "prompt_label": "held the view",
+        "wordings": [
+          "argued for",
+          "proposed"
+        ]
+      },
+      "verification": {
+        "template": "{subject} held a view about {object}.",
+        "reverse_check": true
+      },
+      "evidence": {
+        "min_supported_passages": 1,
+        "pronoun_endpoints": true
+      },
+      "display": {
+        "group": "Positions",
+        "hidden": false
+      },
+      "examples": {
+        "positive": [
+          "Spinoza held that mind and body are one substance seen in two ways.",
+          "For the Epicureans, pleasure is the absence of pain."
+        ],
+        "negative": [
+          "Spinoza is often read alongside Descartes.",
+          "This episode is about pleasure."
+        ]
+      },
+      "polarity_neutral": true
+    },
+    {
+      "id": "rejected",
+      "definition": "The subject argued against the object: an idea, the position of a person or school, or a work.",
+      "wording": "rejected",
+      "inverse_wording": "rejected by",
+      "subject_types": [
+        "Person",
+        "School",
+        "Group"
+      ],
+      "object_types": [
+        "Concept",
+        "Person",
+        "School",
+        "Work"
+      ],
+      "directed": true,
+      "symmetric": false,
+      "category": "claim",
+      "stance": "critical",
+      "lineage": "against",
+      "extraction": {
+        "prompt_label": "rejected",
+        "wordings": [
+          "argued against",
+          "condemned"
+        ]
+      },
+      "verification": {
+        "template": "{subject} rejected {object}.",
+        "reverse_check": true
+      },
+      "evidence": {
+        "min_supported_passages": 1,
+        "pronoun_endpoints": true
+      },
+      "display": {
+        "group": "Positions",
+        "hidden": false
+      },
+      "examples": {
+        "positive": [
+          "Hume rejected the idea of a necessary connection between cause and effect.",
+          "Aquinas argued against the unicity of the intellect."
+        ],
+        "negative": [
+          "Hume wrote about causation.",
+          "Some scholars reject this reading of Hume."
+        ]
+      },
+      "temporal": {
+        "object_not_after": true
+      }
+    },
+    {
+      "id": "introduced",
+      "definition": "The subject first put the object, an idea, forward or gave it its name.",
+      "wording": "introduced",
+      "inverse_wording": "introduced by",
+      "subject_types": [
+        "Person"
+      ],
+      "object_types": [
+        "Concept"
+      ],
+      "directed": true,
+      "symmetric": false,
+      "category": "claim",
+      "stance": "introduced",
+      "extraction": {
+        "prompt_label": "introduced the idea of",
+        "wordings": [
+          "coined"
+        ]
+      },
+      "verification": {
+        "template": "{subject} introduced {object}.",
+        "reverse_check": true
+      },
+      "evidence": {
+        "min_supported_passages": 1,
+        "pronoun_endpoints": true
+      },
+      "display": {
+        "group": "Positions",
+        "hidden": false
+      },
+      "examples": {
+        "positive": [
+          "Leibniz coined the term theodicy.",
+          "Kant introduced the distinction between analytic and synthetic judgments."
+        ],
+        "negative": [
+          "Leibniz discussed theodicy at length.",
+          "The term theodicy appears in many later works."
+        ]
+      }
+    },
+    {
+      "id": "agreed_with",
+      "definition": "The subject and the object held the same view on a question; the statement fixes no order between them.",
+      "wording": "agreed with",
+      "inverse_wording": "agreed with",
+      "subject_types": [
+        "Person",
+        "School"
+      ],
+      "object_types": [
+        "Person",
+        "School"
+      ],
+      "directed": false,
+      "symmetric": true,
+      "category": "agreement",
+      "extraction": {
+        "prompt_label": "agreed with",
+        "wordings": [
+          "sided with"
+        ]
+      },
+      "verification": {
+        "template": "{subject} agreed with {object}.",
+        "reverse_check": false
+      },
+      "evidence": {
+        "min_supported_passages": 1,
+        "pronoun_endpoints": true
+      },
+      "display": {
+        "group": null,
+        "hidden": true
+      },
+      "examples": {
+        "positive": [
+          "On this point Cicero sided with the Stoics.",
+          "Ibn Rushd agreed with Aristotle that the world is eternal."
+        ],
+        "negative": [
+          "Like the Stoics, Cicero wrote about duty.",
+          "Cicero, the Stoics and the Epicureans are discussed in turn."
+        ]
+      }
+    },
+    {
+      "id": "influenced_by",
+      "definition": "The thought of the subject drew on the object, an earlier person, school or work.",
+      "wording": "influenced by",
+      "inverse_wording": "influenced",
+      "subject_types": [
+        "Person",
+        "School",
+        "Work"
+      ],
+      "object_types": [
+        "Person",
+        "School",
+        "Work"
+      ],
+      "directed": true,
+      "symmetric": false,
+      "category": "historical",
+      "lineage": "builds_on",
+      "extraction": {
+        "prompt_label": "influenced by",
+        "wordings": [
+          "drew on"
+        ]
+      },
+      "verification": {
+        "template": "{subject} was influenced by {object}.",
+        "reverse_check": true
+      },
+      "evidence": {
+        "min_supported_passages": 1,
+        "pronoun_endpoints": true
+      },
+      "temporal": {
+        "subject_later": true
+      },
+      "display": {
+        "group": "Lineage",
+        "hidden": false
+      },
+      "external": {
+        "wikidata_property": "P737",
+        "direction": "same"
+      },
+      "examples": {
+        "positive": [
+          "Augustine drew on Plotinus in his account of evil.",
+          "Avicenna was deeply influenced by al-Farabi's reading of Aristotle."
+        ],
+        "negative": [
+          "Augustine wrote the way a jazz musician improvises.",
+          "Avicenna and al-Farabi are both called philosophers of the Islamic world."
+        ]
+      }
+    },
+    {
+      "id": "criticized",
+      "definition": "The subject argued against the object, a person, school or work.",
+      "wording": "criticized",
+      "inverse_wording": "criticized by",
+      "subject_types": [
+        "Person",
+        "School",
+        "Group"
+      ],
+      "object_types": [
+        "Person",
+        "School",
+        "Work"
+      ],
+      "directed": true,
+      "symmetric": false,
+      "category": "disagreement",
+      "lineage": "against",
+      "extraction": {
+        "prompt_label": "criticized",
+        "wordings": [
+          "attacked",
+          "responded to"
+        ]
+      },
+      "verification": {
+        "template": "{subject} criticized {object}.",
+        "reverse_check": true
+      },
+      "evidence": {
+        "min_supported_passages": 1,
+        "pronoun_endpoints": true
+      },
+      "display": {
+        "group": "Lineage",
+        "hidden": false
+      },
+      "examples": {
+        "positive": [
+          "Al-Ghazali attacked the philosophers' proof of the world's eternity.",
+          "Ockham responded to Scotus on universals."
+        ],
+        "negative": [
+          "Al-Ghazali, like the philosophers, used Aristotle's logic.",
+          "One might object to al-Ghazali here."
+        ]
+      },
+      "temporal": {
+        "object_not_after": true
+      }
+    },
+    {
+      "id": "student_of",
+      "definition": "The subject studied under the object, a teacher.",
+      "wording": "student of",
+      "inverse_wording": "teacher of",
+      "subject_types": [
+        "Person"
+      ],
+      "object_types": [
+        "Person"
+      ],
+      "directed": true,
+      "symmetric": false,
+      "category": "historical",
+      "lineage": "builds_on",
+      "extraction": {
+        "prompt_label": "student of",
+        "wordings": [
+          "taught by"
+        ]
+      },
+      "verification": {
+        "template": "{subject} was a student of {object}.",
+        "reverse_check": true
+      },
+      "evidence": {
+        "min_supported_passages": 1,
+        "pronoun_endpoints": true
+      },
+      "temporal": {
+        "subject_later": true,
+        "overlap": true
+      },
+      "display": {
+        "group": "Lineage",
+        "hidden": false
+      },
+      "external": {
+        "wikidata_property": "P1066",
+        "direction": "same"
+      },
+      "examples": {
+        "positive": [
+          "Mulla Sadra studied with Mir Damad in Isfahan.",
+          "Aristotle was taught by Plato for twenty years."
+        ],
+        "negative": [
+          "Aristotle disagreed with Plato about the forms.",
+          "Plato's student is the subject of the next episode."
+        ]
+      }
+    },
+    {
+      "id": "authored",
+      "definition": "The subject wrote the object, a work.",
+      "wording": "wrote",
+      "inverse_wording": "written by",
+      "subject_types": [
+        "Person"
+      ],
+      "object_types": [
+        "Work"
+      ],
+      "directed": true,
+      "symmetric": false,
+      "category": "bibliographical",
+      "extraction": {
+        "prompt_label": "author of",
+        "wordings": [
+          "wrote"
+        ]
+      },
+      "verification": {
+        "template": "{subject} wrote {object}.",
+        "reverse_check": true
+      },
+      "evidence": {
+        "min_supported_passages": 1,
+        "pronoun_endpoints": true
+      },
+      "display": {
+        "group": "Texts",
+        "hidden": false
+      },
+      "external": {
+        "wikidata_property": "P50",
+        "direction": "inverse"
+      },
+      "examples": {
+        "positive": [
+          "Boethius wrote the Consolation of Philosophy in prison.",
+          "Al-Kindi is the author of On First Philosophy."
+        ],
+        "negative": [
+          "Boethius read the Consolation of Philosophy aloud.",
+          "The Consolation of Philosophy was copied in many monasteries."
+        ]
+      }
+    },
+    {
+      "id": "attributed_to",
+      "definition": "The subject, a work, is ascribed to the object as its author.",
+      "wording": "attributed to",
+      "inverse_wording": "attributed work",
+      "subject_types": [
+        "Work"
+      ],
+      "object_types": [
+        "Person"
+      ],
+      "directed": true,
+      "symmetric": false,
+      "category": "bibliographical",
+      "extraction": {
+        "prompt_label": "attributed to",
+        "wordings": [
+          "ascribed to"
+        ]
+      },
+      "verification": {
+        "template": "{subject} is attributed to {object}.",
+        "reverse_check": true
+      },
+      "evidence": {
+        "min_supported_passages": 1,
+        "pronoun_endpoints": true
+      },
+      "display": {
+        "group": "Texts",
+        "hidden": false
+      },
+      "external": {
+        "wikidata_property": "P1779",
+        "direction": "same"
+      },
+      "examples": {
+        "positive": [
+          "The Theology of Aristotle is in fact ascribed to Aristotle only by mistake.",
+          "The treatise is attributed to Albert the Great."
+        ],
+        "negative": [
+          "The treatise discusses Albert the Great.",
+          "Albert the Great owned a copy of the treatise."
+        ]
+      }
+    },
+    {
+      "id": "commented_on",
+      "definition": "The subject wrote a commentary on the object, a work or the works of a person.",
+      "wording": "commented on",
+      "inverse_wording": "commented on by",
+      "subject_types": [
+        "Person"
+      ],
+      "object_types": [
+        "Work",
+        "Person"
+      ],
+      "directed": true,
+      "symmetric": false,
+      "category": "bibliographical",
+      "lineage": "builds_on",
+      "extraction": {
+        "prompt_label": "wrote a commentary on",
+        "wordings": [
+          "exposition of"
+        ]
+      },
+      "verification": {
+        "template": "{subject} commented on {object}.",
+        "reverse_check": true
+      },
+      "evidence": {
+        "min_supported_passages": 1,
+        "pronoun_endpoints": true
+      },
+      "temporal": {
+        "subject_later": true
+      },
+      "display": {
+        "group": "Texts",
+        "hidden": false
+      },
+      "examples": {
+        "positive": [
+          "Averroes wrote a long commentary on Aristotle's Metaphysics.",
+          "Simplicius gave an exposition of the Categories."
+        ],
+        "negative": [
+          "Averroes is known as the Commentator.",
+          "Aristotle's Metaphysics was read in Cordoba."
+        ]
+      }
+    },
+    {
+      "id": "translated",
+      "definition": "The subject translated the object, a work, into another language.",
+      "wording": "translated",
+      "inverse_wording": "translated by",
+      "subject_types": [
+        "Person"
+      ],
+      "object_types": [
+        "Work"
+      ],
+      "directed": true,
+      "symmetric": false,
+      "category": "bibliographical",
+      "extraction": {
+        "prompt_label": "translated",
+        "wordings": []
+      },
+      "verification": {
+        "template": "{subject} translated {object}.",
+        "reverse_check": true
+      },
+      "evidence": {
+        "min_supported_passages": 1,
+        "pronoun_endpoints": true
+      },
+      "display": {
+        "group": "Texts",
+        "hidden": false
+      },
+      "external": {
+        "wikidata_property": "P655",
+        "direction": "inverse"
+      },
+      "examples": {
+        "positive": [
+          "Hunayn ibn Ishaq translated Galen into Arabic.",
+          "Boethius translated Aristotle's logical works into Latin."
+        ],
+        "negative": [
+          "Hunayn ibn Ishaq read Galen in Greek.",
+          "Galen was later translated by others."
+        ]
+      }
+    },
+    {
+      "id": "work_about",
+      "definition": "The subject, a work, deals with the object.",
+      "wording": "is about",
+      "inverse_wording": "subject of",
+      "subject_types": [
+        "Work"
+      ],
+      "object_types": [
+        "Concept",
+        "Person",
+        "School"
+      ],
+      "directed": true,
+      "symmetric": false,
+      "category": "bibliographical",
+      "extraction": {
+        "prompt_label": "is about",
+        "wordings": [
+          "argues that"
+        ]
+      },
+      "verification": {
+        "template": "{subject} is about {object}.",
+        "reverse_check": true
+      },
+      "evidence": {
+        "min_supported_passages": 1,
+        "pronoun_endpoints": true
+      },
+      "display": {
+        "group": "Texts",
+        "hidden": false
+      },
+      "external": {
+        "wikidata_property": "P921",
+        "direction": "same"
+      },
+      "examples": {
+        "positive": [
+          "The Republic is about justice.",
+          "The Guide of the Perplexed is a book about the meaning of scripture."
+        ],
+        "negative": [
+          "The Republic was written in Athens.",
+          "Justice is discussed in many dialogues besides the Republic."
+        ]
+      },
+      "polarity_neutral": true
+    },
+    {
+      "id": "founded",
+      "definition": "The subject founded the object, a school or group.",
+      "wording": "founded",
+      "inverse_wording": "founded by",
+      "subject_types": [
+        "Person"
+      ],
+      "object_types": [
+        "School",
+        "Group"
+      ],
+      "directed": true,
+      "symmetric": false,
+      "category": "historical",
+      "extraction": {
+        "prompt_label": "founded",
+        "wordings": []
+      },
+      "verification": {
+        "template": "{subject} founded {object}.",
+        "reverse_check": true
+      },
+      "evidence": {
+        "min_supported_passages": 1,
+        "pronoun_endpoints": true
+      },
+      "display": {
+        "group": "Schools",
+        "hidden": false
+      },
+      "external": {
+        "wikidata_property": "P112",
+        "direction": "inverse"
+      },
+      "examples": {
+        "positive": [
+          "Zeno of Citium founded the Stoa.",
+          "Ibn Sab'in is said to have founded an order of Sufis."
+        ],
+        "negative": [
+          "Zeno of Citium taught in the Stoa.",
+          "The Stoa was founded long before Seneca."
+        ]
+      }
+    },
+    {
+      "id": "causes",
+      "definition": "According to the one the claim is attributed to, the subject (a concept) brings about the object (a concept). Read only from attributed causal claims (claims.py); experimental.",
+      "wording": "causes",
+      "inverse_wording": "is caused by",
+      "subject_types": [
+        "Concept"
+      ],
+      "object_types": [
+        "Concept"
+      ],
+      "directed": true,
+      "symmetric": false,
+      "category": "conceptual",
+      "source": "claims",
+      "experimental": true,
+      "verification": {
+        "template": "{object} can be caused by {subject}.",
+        "reverse_check": true
+      },
+      "evidence": {
+        "min_supported_passages": 1,
+        "pronoun_endpoints": true
+      },
+      "external": {
+        "wikidata_property": "P1542",
+        "direction": "same"
+      },
+      "examples": {
+        "positive": [
+          "The Stoics think that emotions are caused by judgments.",
+          "Epicurus says that fear arises from false beliefs about the gods."
+        ],
+        "negative": [
+          "The Stoics discuss both emotions and judgments.",
+          "Emotions, like judgments, belong to the soul."
+        ]
+      }
+    },
+    {
+      "id": "necessary_for",
+      "definition": "According to the one the claim is attributed to, the subject (a concept) is a necessary condition of the object (a concept). Never read as sufficient. Read only from attributed claims of necessity (claims.py); experimental.",
+      "wording": "is necessary for",
+      "inverse_wording": "requires",
+      "subject_types": [
+        "Concept"
+      ],
+      "object_types": [
+        "Concept"
+      ],
+      "directed": true,
+      "symmetric": false,
+      "category": "conceptual",
+      "source": "claims",
+      "experimental": true,
+      "verification": {
+        "template": "{subject} is necessary for {object}.",
+        "reverse_check": true
+      },
+      "evidence": {
+        "min_supported_passages": 1,
+        "pronoun_endpoints": true
+      },
+      "examples": {
+        "positive": [
+          "Ockham says that no action can be virtuous unless it is guided by right reason.",
+          "For Aristotle, happiness requires virtue."
+        ],
+        "negative": [
+          "Right reason is enough for virtue, Ockham says.",
+          "Virtue and happiness are both discussed in the Ethics."
+        ]
+      }
+    }
+  ]
+}

@@ -9,6 +9,7 @@ from functools import lru_cache
 import spacy
 
 from spoken_record.adapters.base import sha256, stable_id
+from spoken_record.languages import processing_language, supports
 from spoken_record.models import SourceBundle, SourceSegment
 from spoken_record.passage_models import Passage, SegmentationConfig
 
@@ -23,20 +24,33 @@ def english_splitter():
 
 
 def passage_fingerprint(config: SegmentationConfig, language: str) -> str:
+    """The passage settings, the processing language (languages.py), the algorithm and spaCy.
+    ``language`` is the episode's value as given; "en-US" and "en" give the same fingerprint."""
     # Window settings are left out on purpose, changing them must not change passage IDs.
     fields = {k: v for k, v in config.model_dump().items() if k.startswith("passage_")}
-    return sha256(json.dumps({"config": fields, "language": language, "algorithm": PASSAGE_VERSION,
+    return sha256(json.dumps({"config": fields, "language": processing_language(language), "algorithm": PASSAGE_VERSION,
                               "spacy": spacy.__version__}, sort_keys=True).encode())
 
 
+# The end of a text that closes a sentence: a sentence-final mark, then closing quotes or brackets.
+CLOSED = re.compile(r"[.!?][\s\"'’”)]*$")
+
+
+def unpunctuated_block(text: str, sentences: int) -> bool:
+    """One long block without punctuation is not a real sentence: a text that splits into a single
+    sentence and does not end like one has no usable sentence boundaries."""
+    return sentences == 1 and not CLOSED.search(text)
+
+
 def sentence_boundaries(text: str, language: str) -> list[int]:
-    """Sentence boundaries, or [] if there are no usable English sentence boundaries."""
-    if language != "en" or not text.strip():
+    """Sentence boundaries, or [] if there are no usable English sentence boundaries.
+    ``language`` is read as a language tag ("en", "en-GB", ...; languages.processing_language)."""
+    if not supports("sentence_splitting", processing_language(language)) or not text.strip():
         return []
     doc = english_splitter()(text)
     sentences = [s for s in doc.sents if s.text.strip()]
     # One long block without punctuation is not a real sentence, use the fallback.
-    if len(sentences) == 1 and not re.search(r"[.!?][\s\"'’”)]*$", text):
+    if unpunctuated_block(text, len(sentences)):
         return []
     starts = [s.start_char for s in sentences]
     return [0, *starts[1:], len(text)] if starts else []

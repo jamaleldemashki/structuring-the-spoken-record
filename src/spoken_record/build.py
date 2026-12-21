@@ -52,7 +52,10 @@ CHECKPOINT_ROOT = "data/cache/checkpoints"
 # late, keeps the checkpoint; a change in any other module of the package voids it.
 LATER_MODULES = ("cli.py", "discovery.py", "discovery_models.py", "enrichment.py", "enrichment_models.py",
                  "filters.py", "graph.py", "search_index.py", "validate.py", "views_models.py",
-                 "web_export.py", "web_models.py", "views/")
+                 "web_export.py", "web_models.py", "views/", "assertion_checks.py")
+# How often the build merges again after withdrawing links (assertion_checks.identity_conflicts).
+# A withdrawal can show a further one only through a relation the earlier merge had hidden.
+MAX_IDENTITY_ROUNDS = 3
 
 
 class StepTimer:
@@ -91,6 +94,10 @@ def update(root: Path, corpus_name: str, selection: str, build_id: str | None = 
     root, started, now = root.resolve(), perf_counter(), datetime.now(timezone.utc)
     loaders = loaders or {}
     corpus, setup = load_corpus(root, corpus_name)
+    if corpus.steps.predicates:
+        from spoken_record.predicates import load_problems
+        if found := load_problems(lambda path: workspace_path(root, path).read_bytes(), corpus.steps):
+            raise ValueError("the predicate registry and the settings disagree: " + "; ".join(found))
     build_id = build_id or f"{setup.corpus_id}-{now:%Y%m%dT%H%M%SZ}"
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,95}", build_id):
         raise ValueError("build ID must contain only letters, numbers and dashes")
@@ -126,6 +133,8 @@ def update(root: Path, corpus_name: str, selection: str, build_id: str | None = 
             checkpoint.unlink(missing_ok=True)
         records = build_records(root, corpus, setup, episodes, build_id, wikidata, model_cache, models,
                                 loaders, now, timer=steps, checkpoint=checkpoint)
+        for warning in records["reports"]["transcript_profile.json"]["warnings"]:
+            steps.say(f"warning: {warning['message']}")
         steps.stop()
     except Exception as error:
         steps.say(f"stopped: {error!r}")
@@ -152,6 +161,7 @@ def build_records(root, corpus, setup, episodes, run_id, wikidata, model_cache, 
     from spoken_record.enrichment_models import EnrichmentConfig
     from spoken_record.relation_verification import aggregate
     from spoken_record.relations import build_cooccurrence
+    from spoken_record.verification_models import VerificationConfig
     from spoken_record.graph import build_graph
     from spoken_record.web_export import build_web_data
     from spoken_record.web_models import WebExportConfig
@@ -163,6 +173,7 @@ def build_records(root, corpus, setup, episodes, run_id, wikidata, model_cache, 
     mentions = sorted((m for row in episodes for m in row["mentions"]),
                       key=lambda m: (m.transcript_version_id, m.char_start, m.char_end, m.type))
     unit_assignments = [a for row in episodes for a in row["assignments"]]
+    sentence_data = sentence_inputs(episodes, passages)
 
     key = merge_link_key(root, corpus, setup, episodes, run_id)
     state = read_checkpoint(checkpoint, key)
@@ -176,20 +187,77 @@ def build_records(root, corpus, setup, episodes, run_id, wikidata, model_cache, 
      episode_entities, wikidata_candidates, link_decisions) = (state[name] for name in STATE)
 
     timer.start("lift")
-    units = unit_map(unit_assignments, assignments)
-    corpus_of_mention = {row.mention_id: row.corpus_entity_id for row in assignments}
-    links = lift_coreference([link for row in episodes for link in row["coreference_links"]], units, corpus_of_mention)
-    relation_candidates, assertions = lift_relations(
-        run_id, [c for row in episodes for c in row["relation_candidates"]], units, corpus_of_mention,
-        {link.reference_id: link.corpus_entity_id for link in links})
     evidence = [e for row in episodes for e in row["verification_evidence"]]
-    accepted = [row for row in relation_candidates if row.decision == "accepted"]
-    verification_decisions, supported = aggregate(run_id, accepted, list(assertions), evidence)
+
+    def lift(assignments):
+        units = unit_map(unit_assignments, assignments)
+        corpus_of_mention = {row.mention_id: row.corpus_entity_id for row in assignments}
+        links = lift_coreference([link for row in episodes for link in row["coreference_links"]], units, corpus_of_mention)
+        relation_candidates, assertions = lift_relations(
+            run_id, [c for row in episodes for c in row["relation_candidates"]], units, corpus_of_mention,
+            {link.reference_id: link.corpus_entity_id for link in links})
+        accepted = [row for row in relation_candidates if row.decision == "accepted"]
+        verification_decisions, supported = aggregate(run_id, accepted, list(assertions), evidence)
+        return units, links, relation_candidates, assertions, verification_decisions, supported
+
+    units, links, relation_candidates, assertions, verification_decisions, supported = lift(assignments)
     relation_contexts = [c for row in episodes for c in row["relation_contexts"]]
+
+    timer.start("enrich")
+    config, _ = config_of(root, EnrichmentConfig, steps.enrich)
+    reviewed = load_reviewed(workspace_path(root, config.reviewed_qids).read_bytes() if config.reviewed_qids else b"")
+    facts_retriever = loaders.get("facts", make_retriever)(config)
+    facts_retriever.cache = wikidata
+
+    def enrich(entities):
+        qids = sorted({qid for qid, _ in targets(list(entities), reviewed, config).values()})
+        raw_facts = facts_retriever.fetch(qids) if qids else {}
+        if sorted(raw_facts) != qids:
+            raise ValueError("retriever did not return exactly the requested QIDs")
+        return qids, raw_facts, build_facts(run_id, list(entities), reviewed, raw_facts, now.year, config)
+
+    qids, raw_facts, facts = enrich(entities)
+
+    checked = None
+    if steps.discourse:
+        # The checks after the merge (assertion_checks.py). A link withdrawn there changes the
+        # merge, so everything from the merge on is done again, at most MAX_IDENTITY_ROUNDS times.
+        timer.start("assertion checks")
+        from spoken_record.assertion_checks import check_assertions, identity_conflicts, weak_links, withdraw
+        from spoken_record.discourse_models import DiscourseConfig
+        from spoken_record.entity_linking import apply_decisions
+        from spoken_record.linking_models import EntityLinkingConfig
+        from spoken_record.predicates import PredicateRegistry
+        registry, _ = config_of(root, PredicateRegistry, steps.predicates)
+        discourse, _ = config_of(root, DiscourseConfig, steps.discourse)
+        link_config, _ = config_of(root, EntityLinkingConfig, steps.link)
+        readings = {r.candidate_id: r for row in episodes for r in row["relation_readings"]}
+        unmerged = state["unmerged"]
+        withdrawals, current = [], link_decisions
+        for round_ in range(MAX_IDENTITY_ROUNDS + 1):
+            checks = check_assertions(run_id, list(assertions), verification_decisions, list(relation_candidates),
+                                      evidence, readings, list(entities), {f.corpus_entity_id: f for f in facts},
+                                      registry, discourse)
+            if round_ == MAX_IDENTITY_ROUNDS:
+                break
+            linked = apply_decisions(run_id, list(unmerged["entities"]), list(current))
+            found = identity_conflicts(run_id, checks, list(assertions), list(relation_candidates), evidence,
+                                       {a.mention_id: a.corpus_entity_id for a in unmerged["assignments"]},
+                                       weak_links(linked, current, wikidata_candidates), current, registry.chronology)
+            if not found:
+                break
+            withdrawals = sorted(withdrawals + found, key=lambda w: w.corpus_entity_id)
+            current = withdraw(link_decisions, withdrawals)
+            timer.say(f"withdrew {len(found)} Wikidata links whose lifetimes the relations contradict; merging again")
+            entities, assignments, resolution_decisions, redirects, _ = merge_linked(
+                run_id, corpus, link_config, unmerged, identity_candidates, current, wikidata_candidates)
+            units, links, relation_candidates, assertions, verification_decisions, supported = lift(assignments)
+            qids, raw_facts, facts = enrich(entities)
+        checked = {"checks": checks, "withdrawals": withdrawals, "registry": registry, "discourse": discourse}
     cooccurrence = build_cooccurrence(run_id, passages, mentions, list(assignments))
 
     timer.start("filters")
-    boilerplate, generic = filter_records(root, corpus, [row["bundle"] for row in episodes], list(entities))
+    boilerplate, generic = filter_records(root, corpus, episodes, list(entities), list(assignments), mentions)
 
     config, _ = config_of(root, DiscoveryConfig, steps.discover)
     stored = {item["input_sha256"]: {k: v for k, v in item.items() if k not in ("passage_id", "input_sha256")}
@@ -209,7 +277,7 @@ def build_records(root, corpus, setup, episodes, run_id, wikidata, model_cache, 
 
     timer.start("roles")
     roles = role_records(root, corpus, passages, mentions, list(entities), list(assignments), boilerplate, generic,
-                         fresh.encode)
+                         fresh.encode, sentence_data)
 
     timer.start("discover")
     identity = (episode_records, transcripts, passages, mentions, list(episode_entities), list(entities),
@@ -218,23 +286,17 @@ def build_records(root, corpus, setup, episodes, run_id, wikidata, model_cache, 
                   for tv, spans in sorted(boilerplate.items()) for start, end in spans]
     _, _, connections, _ = compute_discovery(identity, exclusions, config, encode)
 
-    timer.start("enrich")
-    config, _ = config_of(root, EnrichmentConfig, steps.enrich)
-    reviewed = load_reviewed(workspace_path(root, config.reviewed_qids).read_bytes() if config.reviewed_qids else b"")
-    qids = sorted({qid for qid, _ in targets(list(entities), reviewed, config).values()})
-    facts_retriever = loaders.get("facts", make_retriever)(config)
-    facts_retriever.cache = wikidata
-    raw_facts = facts_retriever.fetch(qids) if qids else {}
-    if sorted(raw_facts) != qids:
-        raise ValueError("retriever did not return exactly the requested QIDs")
-    facts = build_facts(run_id, list(entities), reviewed, raw_facts, now.year, config)
-
     timer.start("graph")
+    interpretation = None
+    if checked is not None:
+        interpretation = interpretation_of(episodes, checked["checks"], links, mentions, assignments,
+                                           discourse_provenance(checked["registry"], checked["discourse"],
+                                                                config_of(root, VerificationConfig, steps.verify)[0]))
     graph = build_graph(run_id, setup.corpus_id, episode_records, passages, mentions, list(entities),
                         list(assignments), list(relation_candidates), list(assertions), evidence,
                         verification_decisions, facts, connections, boilerplate, generic,
                         [segment for row in episodes for segment in row["bundle"].segments], roles,
-                        {e.episode_id: e.language for e in episode_records})
+                        sentence_data["bounds"], interpretation)
 
     timer.start("web")
     config, _ = config_of(root, WebExportConfig, steps.web)
@@ -261,6 +323,7 @@ def build_records(root, corpus, setup, episodes, run_id, wikidata, model_cache, 
         from spoken_record.views_models import ViewsConfig
         config, _ = config_of(root, ViewsConfig, steps.views)
         web_files.update(view_files(read_app_data(web_files), config, view_encoder(fresh), model_cache))
+    web_files["capabilities.json"] = capability_file(web_files)
     from spoken_record.web_export import split_large
     web_files = split_large(web_files)
 
@@ -279,10 +342,39 @@ def build_records(root, corpus, setup, episodes, run_id, wikidata, model_cache, 
             "verification_decisions.jsonl": verification_decisions, "verified_assertions.jsonl": supported,
             "passage_connections.jsonl": connections, "wikidata_entities.jsonl": [raw_facts[q] for q in qids],
             "discourse_roles.jsonl": roles, "identity_review.jsonl": identity_review,
-            "entity_facts.jsonl": facts},
+            "entity_facts.jsonl": facts,
+            **({"assertion_checks.jsonl": checked["checks"], "identity_withdrawals.jsonl": checked["withdrawals"],
+                "relation_readings.jsonl": [r for row in episodes for r in row["relation_readings"]],
+                "claims.jsonl": [c for row in episodes for c in row["claims"]],
+                "concept_checks.jsonl": [c for row in episodes for c in row["concept_checks"]]}
+               if checked is not None else {})},
         "graph": graph,
         "web": web_files,
+        "reports": {"transcript_profile.json": transcript_report(episodes)},
     }
+
+
+def capability_file(files: dict[str, bytes]) -> bytes:
+    """capabilities.json from the other app data files (capabilities.py), before they are split."""
+    from spoken_record.capabilities import NEEDED, capabilities
+    from spoken_record.web_export import encode
+    return encode(capabilities({name: json.loads(files[name]) for name in NEEDED if name in files},
+                               set(files) - {"capabilities.json"}))
+
+
+def sentence_inputs(episodes, passages) -> dict:
+    """What the later steps take from the sentences of the episode folders: the boundaries inside each
+    passage and each episode's language as given (sentences.py, languages.py)."""
+    from spoken_record.sentences import passage_bounds
+    return {"bounds": passage_bounds([s for row in episodes for s in row["sentences"]], passages),
+            "languages": {row["bundle"].episode.episode_id: row["bundle"].episode.language for row in episodes}}
+
+
+def transcript_report(episodes) -> dict:
+    """The transcript profiles of the chosen episodes, added up, and each of them."""
+    from spoken_record.sentences import corpus_profile
+    profiles = sorted((row["transcript_profile"] for row in episodes), key=lambda p: p["episode_id"])
+    return {**corpus_profile(profiles), "per_episode": profiles}
 
 
 STATE = ("mentions", "title_rules", "entities", "assignments", "resolution_decisions", "queue", "redirects",
@@ -292,9 +384,8 @@ STATE = ("mentions", "title_rules", "entities", "assignments", "resolution_decis
 def merge_and_link(root, corpus, setup, run_id, episode_records, passages, mentions, unit_assignments,
                    wikidata, model_cache, loaders, timer) -> dict:
     """Steps 1 and 2: corpus entities by name, their Wikidata links, and merges by Wikidata item."""
-    from spoken_record.consolidation import (corpus_identities, merge_by_wikidata, retyped_by_namesake,
-                                             supported_by_namesake)
-    from spoken_record.entity_linking import (MpnetEncoder, WikidataRetriever, apply_decisions,
+    from spoken_record.consolidation import corpus_identities
+    from spoken_record.entity_linking import (MpnetEncoder, WikidataRetriever,
                                               linking_inputs, make_decisions, retrieve_and_score)
     from spoken_record.identity_models import IdentityRefinementConfig
     from spoken_record.linking_models import EntityLinkingConfig
@@ -318,6 +409,9 @@ def merge_and_link(root, corpus, setup, run_id, episode_records, passages, menti
     episode_entities = resolve_records(run_id, setup.corpus_id, mentions, passages, rules, resolution,
                                        resolution_fingerprint(resolution, rules))[0]
 
+    unmerged = {"entities": list(entities), "assignments": list(assignments),
+                "resolution_decisions": list(resolution_decisions), "redirects": list(redirects)}
+
     timer.start("link")
     config, _ = config_of(root, EntityLinkingConfig, steps.link)
     eligible, contexts, _ = linking_inputs(list(entities), mentions, list(assignments), passages, config)
@@ -329,20 +423,57 @@ def merge_and_link(root, corpus, setup, run_id, episode_records, passages, menti
         lambda: loaders.get("link_encoder", MpnetEncoder)(config))
     wikidata_candidates = retrieve_and_score(run_id, eligible, contexts, config, retriever, encoder)
     link_decisions = make_decisions(run_id, eligible, list(wikidata_candidates), config)
-    entities = apply_decisions(run_id, list(entities), list(link_decisions))
     if corpus.merge_by_wikidata:
         timer.start("merge by Wikidata item")
-        supported = supported_by_namesake(list(entities), link_decisions, wikidata_candidates,
-                                          config.linked_threshold, corpus.merge_by_wikidata, config.type_weight)
-        supported.update(retyped_by_namesake(list(entities), corpus.merge_by_wikidata))
-        entities, assignments, resolution_decisions, redirects = merge_by_wikidata(
-            run_id, list(entities), list(assignments), list(resolution_decisions), list(redirects),
-            identity_candidates, link_decisions, corpus.merge_by_wikidata, supported)
+    entities, assignments, resolution_decisions, redirects, _ = merge_linked(
+        run_id, corpus, config, unmerged, identity_candidates, link_decisions, wikidata_candidates)
 
     return {"mentions": mentions, "title_rules": title_rules, "entities": list(entities), "assignments": list(assignments),
             "resolution_decisions": list(resolution_decisions), "queue": list(queue), "redirects": list(redirects),
             "identity_candidates": list(identity_candidates), "episode_entities": list(episode_entities),
-            "wikidata_candidates": list(wikidata_candidates), "link_decisions": list(link_decisions)}
+            "wikidata_candidates": list(wikidata_candidates), "link_decisions": list(link_decisions),
+            # The corpus entities before the links, for the identity checks (assertion_checks.py).
+            "unmerged": unmerged}
+
+
+def merge_linked(run_id, corpus, config, unmerged, identity_candidates, link_decisions, wikidata_candidates):
+    """The corpus entities with their Wikidata links, merged by item, from the entities before the
+    links (``unmerged``). Also returns the entities as linked before that merge."""
+    from spoken_record.consolidation import merge_by_wikidata, retyped_by_namesake, supported_by_namesake
+    from spoken_record.entity_linking import apply_decisions
+
+    linked = list(apply_decisions(run_id, list(unmerged["entities"]), list(link_decisions)))
+    if not corpus.merge_by_wikidata:
+        return linked, list(unmerged["assignments"]), list(unmerged["resolution_decisions"]), list(unmerged["redirects"]), linked
+    supported = supported_by_namesake(linked, link_decisions, wikidata_candidates,
+                                      config.linked_threshold, corpus.merge_by_wikidata, config.type_weight)
+    supported.update(retyped_by_namesake(linked, corpus.merge_by_wikidata))
+    entities, assignments, resolution_decisions, redirects = merge_by_wikidata(
+        run_id, linked, list(unmerged["assignments"]), list(unmerged["resolution_decisions"]),
+        list(unmerged["redirects"]), identity_candidates, link_decisions, corpus.merge_by_wikidata, supported)
+    return list(entities), list(assignments), list(resolution_decisions), list(redirects), linked
+
+
+def interpretation_of(episodes, checks, links, mentions, assignments, provenance) -> dict:
+    """What graph.py needs of the discourse step and the checks after the merge."""
+    return {"sentences": [s for row in episodes for s in row["sentences"]],
+            "readings": {r.candidate_id: r for row in episodes for r in row["relation_readings"]},
+            "checks": {c.assertion_id: c for c in checks},
+            "claims": [c for row in episodes for c in row["claims"]],
+            "concept_checks": [c for row in episodes for c in row["concept_checks"]],
+            "links": list(links), "mentions": list(mentions), "assignments": list(assignments),
+            "provenance": provenance}
+
+
+def discourse_provenance(registry, discourse, verification) -> dict:
+    """The models and settings behind the readings and the checks (master plan 4.6)."""
+    from spoken_record.assertion_checks import METHOD
+    return {"discourse": "discourse/1", "claims": "claims/1", "checks": METHOD,
+            "parser": {"model": discourse.parser, "version": discourse.parser_version},
+            "nli": {"repo_id": verification.repo_id, "revision": verification.revision},
+            "registry": registry.version, "non_assertive": list(discourse.non_assertive),
+            "assertive_for_arguments": list(discourse.assertive_for_arguments),
+            "review": "machine"}
 
 
 def merge_link_key(root, corpus, setup, episodes, run_id) -> str:
@@ -386,17 +517,29 @@ def catalog_titles(corpus, setup, episodes) -> list[str]:
     return list(dict.fromkeys(titles))
 
 
-def filter_records(root, corpus, bundles, entities):
+def filter_records(root, corpus, episodes, entities, assignments, mentions):
     """Boilerplate spans per transcript version and the IDs of generic entities."""
-    from spoken_record.filters import FiltersConfig, boilerplate_spans, generic_entities
+    from spoken_record.filters import FiltersConfig
     if not corpus.steps.filters:
         return {}, set()
     settings, _ = config_of(root, FiltersConfig, corpus.steps.filters)
-    return (boilerplate_spans(bundles, settings.boilerplate),
-            generic_entities(entities, settings.generic))
+    return filters_from(settings, episodes, entities, assignments, mentions)
 
 
-def role_records(root, corpus, passages, mentions, entities, assignments, boilerplate, generic, encode) -> list[dict]:
+def filters_from(settings, episodes, entities, assignments, mentions):
+    """The filters over the episode folders' records; the build and validation share it."""
+    from spoken_record.filters import boilerplate_spans, case_attested, generic_entities
+    from spoken_record.sentences import case_reliable, transcript_spans
+    bundles = [row["bundle"] for row in episodes]
+    spans = transcript_spans([s for row in episodes for s in row["sentences"]], bundles)
+    reliable_episodes = case_reliable([row["transcript_profile"] for row in episodes])
+    reliable = {b.transcript.transcript_version_id for b in bundles if b.episode.episode_id in reliable_episodes}
+    return (boilerplate_spans(bundles, settings.boilerplate, spans),
+            generic_entities(entities, settings.generic, case_attested(assignments, mentions, reliable)))
+
+
+def role_records(root, corpus, passages, mentions, entities, assignments, boilerplate, generic, encode,
+                 sentences=None) -> list[dict]:
     """Entities used as a named example of something else (roles.py), from the mentions outside
     boilerplate, as the graph keeps them."""
     from spoken_record.filters import FiltersConfig
@@ -411,6 +554,10 @@ def role_records(root, corpus, passages, mentions, entities, assignments, boiler
     nodes = [{"id": e.corpus_entity_id, "type": e.type, "generic": e.corpus_entity_id in generic,
               "mentions": found.get(e.corpus_entity_id, [])} for e in entities]
     texts = {p.passage_id: {"text": p.text, "episode_id": p.episode_id} for p in passages}
+    if sentences is not None:
+        for p in passages:
+            texts[p.passage_id].update(bounds=sentences["bounds"][p.passage_id],
+                                       language=sentences["languages"][p.episode_id])
     return example_roles(nodes, texts, settings.examples, encode)
 
 
@@ -457,13 +604,18 @@ def write_build(root, output, export, corpus_name, corpus, build_id, chosen, epi
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(workspace_path(root, path).read_bytes())
     support = {path: sha256(workspace_path(root, path).read_bytes()) for path in copies}
-    names = sorted([*records["jsonl"], "selection.json", "graph.json", *(f"settings/{path}" for path in copies)])
+    for name, report in records.get("reports", {}).items():
+        dump_json(output / name, report)
+    names = sorted([*records["jsonl"], *records.get("reports", {}), "selection.json", "graph.json",
+                    *(f"settings/{path}" for path in copies)])
     code_root = Path(__file__).parent
     manifest = {"schema_version": 1, "stage": "corpus_build", "build_id": build_id, "status": "complete",
         "package_version": __version__, "started_utc": now.isoformat(),
         "elapsed_seconds": round(perf_counter() - started, 4), "python": platform.python_version(),
         "export": str(export.relative_to(root)), "settings": settings, "settings_sha256": support, "episodes": reports, "cache": cache_counts,
         "step_seconds": step_seconds,
+        "transcript_warnings": {w["code"]: len(w["episodes"])
+                                for w in records.get("reports", {}).get("transcript_profile.json", {}).get("warnings", [])},
         "counts": json.loads(records["web"]["summary.json"]),
         "code_sha256": {str(p.relative_to(code_root)): sha256(p.read_bytes()) for p in sorted(code_root.rglob("*.py"))},
         "artifact_sha256": {name: sha256((output / name).read_bytes()) for name in names}}

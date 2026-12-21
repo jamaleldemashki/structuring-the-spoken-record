@@ -1,0 +1,11 @@
+# CQ12 Which thinkers agree or disagree about a proposition? (bounded claims of a stance on one
+# proposition: who, with whom when the sentence says so, and the proposition; never agreement in general)
+PREFIX sr: <https://spoken-record.example/ontology#>
+PREFIX voc: <%BASE%vocabulary/>
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+
+SELECT DISTINCT ?thinker ?stance ?other ?claim WHERE {
+  ?claim a sr:BoundedClaim ; sr:claimFamily sr:propositionStance ; sr:attributedTo ?thinker ; sr:stance ?stance ;
+         sr:proposition ?proposition ; sr:assertive true .
+  OPTIONAL { ?claim sr:otherParty ?other }
+}

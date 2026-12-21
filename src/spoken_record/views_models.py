@@ -47,8 +47,12 @@ class AreasConfig(Frozen):
     """Concepts placed in areas, and each thinker's profile over the areas."""
     taxonomy: str
     areas: list[Area] = Field(min_length=2)
-    # A concept whose name ends like this names a tradition, not a theme, and is left out.
-    tradition_pattern: str = r"(philosophy|ism|ists?|tradition|thought)$"
+    # A concept whose name matches this names a tradition, not a theme, and is left out. What
+    # counts as a tradition belongs to the subject, so there is no default: HoP's settings name
+    # "...philosophy", "...ism", "...ist(s)", "...tradition" and "...thought".
+    tradition_pattern: str | None = None
+    # The subject the areas divide ("philosophy"), named in what the view says it describes.
+    subject: str | None = None
     # Placement by meaning needs the best area to beat the second by this much (cosine).
     margin: float = Field(default=0.03, ge=0)
     # Closeness to an area: the mean of the k terms nearest to the concept.

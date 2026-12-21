@@ -1,0 +1,11 @@
+# CQ3 Which thinkers were students of another thinker?
+PREFIX sr: <https://spoken-record.example/ontology#>
+PREFIX voc: <%BASE%vocabulary/>
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+
+SELECT DISTINCT ?student ?teacher WHERE {
+  ?assertion sr:predicate voc:student_of ; sr:subject ?student ; sr:object ?teacher ;
+             sr:verification/sr:verdict sr:supported .
+  ?student a voc:Person . ?teacher a voc:Person .
+  OPTIONAL { ?assertion sr:validationStatus ?status } FILTER (!BOUND(?status) || ?status != sr:withheld)
+}

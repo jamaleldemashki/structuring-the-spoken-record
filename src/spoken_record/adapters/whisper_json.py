@@ -22,7 +22,9 @@ from spoken_record.adapters.base import sha256, stable_id
 from spoken_record.models import Episode, SourceBundle, SourceSegment, TranscriptVersion
 
 ADAPTER = "whisper_json"
-ADAPTER_VERSION = "1"
+# Version 2 (2026-12-19) reads the speaker label a segment may carry ("speaker", as WhisperX writes
+# after diarization). The HoP adapter, whose files have none, stays at its version.
+ADAPTER_VERSION = "2"
 QUALITY_FIELDS = ("avg_logprob", "no_speech_prob", "compression_ratio", "temperature")
 METADATA_FIELDS = {"file", "title", "date", "audio_url", "page_url", "language", "facets"}
 
@@ -42,8 +44,10 @@ def parse_whisper(data: bytes) -> dict:
     return raw
 
 
-def whisper_segments(raw: dict, tv_id: str, run_id: str) -> list[SourceSegment]:
-    """Turn Whisper segments into SourceSegments with character offsets into the full text."""
+def whisper_segments(raw: dict, tv_id: str, run_id: str, speakers: bool = False,
+                     roles: dict[str, str] | None = None) -> list[SourceSegment]:
+    """Turn Whisper segments into SourceSegments with character offsets into the full text. With
+    ``speakers``, a segment's "speaker" string becomes its label, and ``roles`` names their roles."""
     segments = []
     offset = 0
     for index, source in enumerate(raw["segments"]):
@@ -53,10 +57,17 @@ def whisper_segments(raw: dict, tv_id: str, run_id: str) -> list[SourceSegment]:
             transcript_version_id=tv_id, source_segment_id=str(source.get("id", index)),
             index=index, char_start=offset, char_end=offset + len(text), text=text,
             start_s=source.get("start"), end_s=source.get("end"),
+            speaker_label=label(source) if speakers else None,
+            speaker_role=(roles or {}).get(label(source)) if speakers and label(source) else None,
             quality={k: source[k] for k in QUALITY_FIELDS if k in source},
         ))
         offset += len(text)
     return segments
+
+
+def label(segment: dict) -> str | None:
+    value = segment.get("speaker")
+    return value.strip() if isinstance(value, str) and value.strip() else None
 
 
 class FileMetadata:
@@ -83,8 +94,11 @@ class FileMetadata:
 
 
 class WhisperJsonAdapter:
-    def __init__(self, metadata: FileMetadata):
-        self.metadata = metadata
+    version = ADAPTER_VERSION
+    suffixes = (".json",)
+
+    def __init__(self, metadata: FileMetadata, profile: dict | None = None):
+        self.metadata, self.profile = metadata, profile or {}
 
     def ingest(self, data: bytes, *, corpus_id: str, source_key: str,
                source_path: str, run_id: str) -> SourceBundle:
@@ -98,7 +112,7 @@ class WhisperJsonAdapter:
             created_by_run_id=run_id, episode_id=ep_id, corpus_id=corpus_id,
             source_key=source_key, source_path=source_path,
             title=meta.get("title") or PurePosixPath(source_key).stem,
-            language=meta.get("language") or raw.get("language") or "und",
+            language=meta.get("language") or raw.get("language") or self.profile.get("language") or "und",
             source_url=meta.get("page_url"), audio_url=meta.get("audio_url"),
             publication_date=meta.get("date"), metadata_status=status, metadata_method=method,
             facets=dict(meta.get("facets", {})),
@@ -108,7 +122,8 @@ class WhisperJsonAdapter:
             kind="raw_asr", text=raw["text"], source_sha256=digest,
             adapter=ADAPTER, adapter_version=ADAPTER_VERSION,
         )
-        return SourceBundle(episode=episode, transcript=transcript, segments=whisper_segments(raw, tv_id, run_id))
+        return SourceBundle(episode=episode, transcript=transcript, segments=whisper_segments(
+            raw, tv_id, run_id, speakers=True, roles=self.profile.get("speaker_roles")))
 
     def audit_differs(self, bundle: SourceBundle, row: dict) -> bool:
         """True if the episode disagrees with its audit row (join method or facets)."""

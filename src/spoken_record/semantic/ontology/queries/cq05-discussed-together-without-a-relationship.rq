@@ -1,0 +1,17 @@
+# CQ5 Which entities are discussed together without a named extracted relationship?
+# Qualified associations the map may draw (every qualification but weak), with no supported
+# assertion between the two in either direction that the checks after the merge kept. (OPTIONAL and !BOUND instead of NOT EXISTS: the
+# same answer, and Oxigraph 0.5 evaluates this NOT EXISTS for every row.)
+PREFIX sr: <https://spoken-record.example/ontology#>
+PREFIX voc: <%BASE%vocabulary/>
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+
+SELECT DISTINCT ?association WHERE {
+  ?association a sr:ContextualAssociation ; sr:eligible true ; sr:member ?a, ?b .
+  FILTER (STR(?a) < STR(?b))
+  OPTIONAL { ?one sr:subject ?a ; sr:object ?b ; sr:verification ?c1 . ?c1 sr:verdict ?v1 FILTER (?v1 = sr:supported)
+             OPTIONAL { ?one sr:validationStatus ?s1 } FILTER (!BOUND(?s1) || ?s1 != sr:withheld) }
+  OPTIONAL { ?two sr:subject ?b ; sr:object ?a ; sr:verification ?c2 . ?c2 sr:verdict ?v2 FILTER (?v2 = sr:supported)
+             OPTIONAL { ?two sr:validationStatus ?s2 } FILTER (!BOUND(?s2) || ?s2 != sr:withheld) }
+  FILTER (!BOUND(?one) && !BOUND(?two))
+}

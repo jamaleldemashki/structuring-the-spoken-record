@@ -24,6 +24,8 @@
   },
   "areas": {
     "taxonomy": "Top level of the PhilPapers taxonomy, with mysticism added because the archive discusses it at length",
+    "subject": "philosophy",
+    "tradition_pattern": "(philosophy|ism|ists?|tradition|thought)$",
     "areas": [
       {
         "key": "metaphysics",

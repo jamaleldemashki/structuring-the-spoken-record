@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "adapter": "text",
+  "transcripts_dir": "OpenYale/text",
+  "language": "en",
+  "speaker_prefix": true,
+  "speaker_labels": ["Professor", "Professor Shelly Kagan", "Professor Tamar Gendler", "Student", "Students"]
+}

@@ -11,6 +11,11 @@ Each episode gets a folder in ``data/episodes/<corpus>/<transcript name>/``:
   ``coreference_links.jsonl`` (pronoun to entity), ``relation_*.jsonl`` (GLiREL) and
   ``verification_*.jsonl`` (the NLI check of every relation)
 * ``passage_embeddings.jsonl``: one MPNet vector per passage, for related passages
+* ``sentences.jsonl`` and ``transcript_profile.json``: the sentences every later step uses, and how
+  reliable the form of the transcript is (sentences.py)
+* ``relation_readings.jsonl``, ``claims.jsonl``, ``concept_checks.jsonl`` and ``discourse_profile.json``:
+  what the focal sentence of each relation does with it (discourse.py), the bounded claims of the
+  episode and the NLI checks of the concept relations they give (claims.py)
 * ``manifest.json``: for every part, the key it was made with and the hash of its files
 
 A part is redone only when its key changes. The key holds everything the part depends on:
@@ -33,7 +38,11 @@ from spoken_record.models import Episode, SourceBundle, SourceSegment, Transcrip
 from spoken_record.passage_models import Passage, SegmentationConfig
 
 # Raise when the code of a part changes in a way that changes its output.
-VERSION = {"source": 2, "passages": 1, "mentions": 1, "coreference": 1, "graph": 4, "embeddings": 1}
+VERSION = {"source": 2, "passages": 1, "mentions": 1, "coreference": 1, "graph": 4, "embeddings": 1,
+           "sentences": 2, "discourse": 7}
+# Parts added after builds were first made. A build made before a part existed did not read it, so
+# validate.py leaves it out when it checks that a folder is unchanged since that build.
+ADDED_PARTS = ("sentences", "discourse")
 RUN_ID = "episode-layer"
 
 
@@ -73,7 +82,7 @@ class Models:
 
     def __init__(self, root: Path, corpus: CorpusConfig, model_cache: Cache, loaders: dict | None = None):
         self.root, self.corpus, self.model_cache, self.loaders = root, corpus, model_cache, loaders or {}
-        self._gliner = self._coreference = self._encoder = self._glirel = self._verifier = None
+        self._gliner = self._coreference = self._encoder = self._glirel = self._verifier = self._parser = None
 
     def gliner(self):
         if self._gliner is None:
@@ -119,6 +128,16 @@ class Models:
                                             lambda: self.loaders.get("nli", NLIBackend)(self.root, config))
         return self._verifier
 
+    def parser(self):
+        """spaCy's dependency parser for the discourse step, as the settings pin it."""
+        if self._parser is None:
+            from spoken_record.discourse import load_parser
+            from spoken_record.discourse_models import DiscourseConfig
+            config = DiscourseConfig.model_validate_json(
+                workspace_path(self.root, self.corpus.steps.discourse).read_bytes())
+            self._parser = self.loaders.get("parser", load_parser)(config)
+        return self._parser
+
     def encoder(self):
         if self._encoder is None:
             from spoken_record.discovery import PassageEncoder
@@ -130,7 +149,8 @@ class Models:
 
 
 def keys(root: Path, corpus: CorpusConfig, setup: IngestSetup, source_sha256: str,
-         transcript_version_id: str | None, segmentation: str | None = None) -> dict[str, str]:
+         transcript_version_id: str | None, segmentation: str | None = None,
+         language: str | None = None) -> dict[str, str]:
     """The key of every part. The model parts are keyed by the transcript version, so a
     change in the metadata alone (a corrected title) does not rerun any model.
 
@@ -138,7 +158,10 @@ def keys(root: Path, corpus: CorpusConfig, setup: IngestSetup, source_sha256: st
     settings, the episode's language, the algorithm and the spaCy version. The language can come
     from the metadata, outside the transcript version, and decides whether sentences are split, so
     it belongs in the key. Without it, as before 2026-12-19, the keys are those of older folders,
-    which ``adopt_keys`` brings up to date."""
+    which ``adopt_keys`` brings up to date.
+
+    ``language`` is the episode's language as the source gives it. Only the sentences part reads
+    it beyond the processing language (its profile reports both), so only that key holds it."""
     from spoken_record.coreference_models import CoreferenceConfig
     from spoken_record.discovery_models import DiscoveryConfig
     from spoken_record.extraction import load_configuration
@@ -148,7 +171,11 @@ def keys(root: Path, corpus: CorpusConfig, setup: IngestSetup, source_sha256: st
                                                        "quarantine", "require_metadata")}
     support = {str(path.relative_to(root)): sha256(path.read_bytes())
                for path in setup.support_files() if path != setup.config_path}
-    result = {"source": Cache.key("source", VERSION["source"], source_sha256, ingest, support)}
+    # Keys made before adapters had versions above 1 hold none; a later version is part of the key,
+    # so a reader that now reads more of the file (whisper_json 2: speaker labels) redoes the source.
+    version = getattr(setup.adapter, "version", "1")
+    result = {"source": Cache.key("source", VERSION["source"], source_sha256, ingest, support,
+                                  *([{"adapter_version": version}] if version != "1" else []))}
     if transcript_version_id is None:
         return result
     passages = Cache.key("passages", VERSION["passages"], transcript_version_id,
@@ -176,7 +203,13 @@ def keys(root: Path, corpus: CorpusConfig, setup: IngestSetup, source_sha256: st
         "embeddings": Cache.key("embeddings", VERSION["embeddings"], passages,
                                 {"repo_id": discovery.repo_id, "revision": discovery.revision,
                                  "max_tokens": discovery.max_tokens, "batch_size": discovery.batch_size}),
+        "sentences": Cache.key("sentences", VERSION["sentences"], mentions, language),
     })
+    if corpus.steps.discourse:
+        # It reads the sentences, the episode graph (relations, pronoun links) and, for the second
+        # hypothesis and the concept relations, the NLI model.
+        result["discourse"] = Cache.key("discourse", VERSION["discourse"], result["graph"], result["sentences"],
+                                        config_hash(root, corpus.steps.discourse), config_hash(root, corpus.steps.verify))
     return result
 
 
@@ -266,7 +299,8 @@ def update_episode(root: Path, corpus: CorpusConfig, setup: IngestSetup, selecte
     config = SegmentationConfig.model_validate_json(workspace_path(root, corpus.steps.segment).read_bytes())
     from spoken_record.passages import passage_fingerprint
     segmentation = passage_fingerprint(config, bundle.episode.language)
-    part_keys = keys(root, corpus, setup, source_sha256, bundle.transcript.transcript_version_id, segmentation)
+    part_keys = keys(root, corpus, setup, source_sha256, bundle.transcript.transcript_version_id, segmentation,
+                     bundle.episode.language)
     adopted = adopt_keys(folder, manifest, keys(root, corpus, setup, source_sha256, bundle.transcript.transcript_version_id),
                          part_keys, segmentation)
 
@@ -288,6 +322,15 @@ def update_episode(root: Path, corpus: CorpusConfig, setup: IngestSetup, selecte
             "candidates.jsonl": candidates, "mentions.jsonl": mentions})}
         redone.append("mentions")
         seconds["mentions"] = round(perf_counter() - started, 3)
+
+    started = perf_counter()
+    if "sentences" in part_keys and not part_is_current(folder, manifest, "sentences", part_keys["sentences"]):
+        sentences, profile = episode_sentences(bundle, passages, [ExtractedMention.model_validate(row)
+                                                                  for row in read_jsonl(folder / "mentions.jsonl")])
+        manifest["parts"]["sentences"] = {"key": part_keys["sentences"], "files": write_part(folder, {
+            "sentences.jsonl": sentences, "transcript_profile.json": profile})}
+        redone.append("sentences")
+        seconds["sentences"] = round(perf_counter() - started, 3)
 
     started = perf_counter()
     if not part_is_current(folder, manifest, "coreference", part_keys["coreference"]):
@@ -317,6 +360,13 @@ def update_episode(root: Path, corpus: CorpusConfig, setup: IngestSetup, selecte
             "passage_embeddings.jsonl": rows})}
         redone.append("embeddings")
         seconds["embeddings"] = round(perf_counter() - started, 3)
+
+    started = perf_counter()
+    if "discourse" in part_keys and not part_is_current(folder, manifest, "discourse", part_keys["discourse"]):
+        manifest["parts"]["discourse"] = {"key": part_keys["discourse"], "files": write_part(folder, episode_discourse(
+            root, corpus, bundle, folder, models))}
+        redone.append("discourse")
+        seconds["discourse"] = round(perf_counter() - started, 3)
 
     dump_json_replace(manifest_path, manifest)
     result = {"source_path": selected.source_path, "folder": str(folder.relative_to(root)), "redone": redone,
@@ -407,6 +457,57 @@ def episode_graph(root: Path, corpus: CorpusConfig, setup: IngestSetup, bundle: 
             "verification_evidence.jsonl": evidence, "verification_decisions.jsonl": decisions}
 
 
+def episode_discourse(root: Path, corpus: CorpusConfig, bundle: SourceBundle, folder: Path, models: Models) -> dict:
+    """Readings of the relation candidates, claims and concept checks of one episode. A transcript
+    the settings' language does not cover, or one without sentences, is not read: its profile says
+    why, and its relations keep the plain reading."""
+    from spoken_record.claims import concept_checks, episode_claims
+    from spoken_record.coreference_models import CoreferenceLink
+    from spoken_record.discourse import episode_readings, parse_sentences
+    from spoken_record.discourse_models import DiscourseConfig
+    from spoken_record.languages import processing_language
+    from spoken_record.relation_models import RelationCandidate
+    from spoken_record.resolution_models import MentionAssignment
+    from spoken_record.sentences import Sentence
+    from spoken_record.verification_models import VerificationConfig, VerificationEvidence
+
+    config = DiscourseConfig.model_validate_json(workspace_path(root, corpus.steps.discourse).read_bytes())
+    verification = VerificationConfig.model_validate_json(workspace_path(root, corpus.steps.verify).read_bytes())
+    sentences = [Sentence.model_validate(row) for row in read_jsonl(folder / "sentences.jsonl")]
+    language = processing_language(bundle.episode.language)
+    if language != config.language or not sentences:
+        reason = "no sentence boundaries" if not sentences else f"transcript language {language!r} is not {config.language!r}"
+        return {"relation_readings.jsonl": [], "claims.jsonl": [], "concept_checks.jsonl": [],
+                "discourse_profile.json": {"status": "not_read", "reason": reason, "method": "discourse/1"}}
+    rows = lambda name, model: [model.model_validate(row) for row in read_jsonl(folder / name)]
+    mentions = [ExtractedMention.model_validate(row) for row in read_jsonl(folder / "mentions.jsonl")]
+    links = rows("coreference_links.jsonl", CoreferenceLink)
+    assignments = rows("assignments.jsonl", MentionAssignment)
+    candidates = rows("relation_candidates.jsonl", RelationCandidate)
+    evidence = rows("verification_evidence.jsonl", VerificationEvidence)
+    clusters = json.loads((folder / "coreference_clusters.json").read_bytes())["clusters"]
+    text = bundle.transcript.text
+    parsed = parse_sentences(models.parser(), text, sentences)
+    readings = episode_readings(RUN_ID, candidates, evidence, sentences, parsed, mentions, links, clusters, config,
+                                models.verifier, verification.max_tokens)
+    claims, ends = episode_claims(RUN_ID, parsed, mentions, links, assignments, config)
+    checks = concept_checks(RUN_ID, claims, parsed, ends, sentences, text, config, verification, models.verifier)
+    from collections import Counter
+    profile = {"status": "read", "method": "discourse/1", "sentences": len(sentences),
+               "readings": dict(sorted(Counter(r.function for r in readings).items())),
+               "claims": dict(sorted(Counter(c.family for c in claims).items())),
+               "concept_checks": dict(sorted(Counter(c.decision for c in checks).items()))}
+    return {"relation_readings.jsonl": readings, "claims.jsonl": claims, "concept_checks.jsonl": checks,
+            "discourse_profile.json": profile}
+
+
+def episode_sentences(bundle: SourceBundle, passages: list[Passage], mentions: list[ExtractedMention]):
+    """The sentence records and the transcript profile of one episode (sentences.py)."""
+    from spoken_record.sentences import build_sentences, transcript_profile
+    sentences = build_sentences(bundle, passages, mentions, RUN_ID)
+    return sentences, transcript_profile(bundle, passages, sentences)
+
+
 def load_bundle(folder: Path) -> SourceBundle:
     return SourceBundle(episode=Episode.model_validate_json((folder / "episode.json").read_bytes()),
         transcript=TranscriptVersion.model_validate_json((folder / "transcript.json").read_bytes()),
@@ -428,8 +529,25 @@ def load_episode(folder: Path) -> dict:
     def rows(name, model):
         return [model.model_validate(row) for row in read_jsonl(folder / name)]
 
-    return {"manifest": manifest, "bundle": load_bundle(folder),
-            "passages": rows("passages.jsonl", Passage), "mentions": rows("mentions.jsonl", ExtractedMention),
+    from spoken_record.sentences import Sentence
+
+    bundle, passages, mentions = load_bundle(folder), rows("passages.jsonl", Passage), rows("mentions.jsonl", ExtractedMention)
+    if "sentences" in manifest["parts"]:
+        sentences = rows("sentences.jsonl", Sentence)
+        profile = json.loads((folder / "transcript_profile.json").read_bytes())
+    else:
+        # A folder last updated before the part existed (validating an older build): the same records,
+        # made from the same files.
+        sentences, profile = episode_sentences(bundle, passages, mentions)
+    from spoken_record.discourse_models import Claim, ConceptCheck, RelationReading
+    read = "discourse" in manifest["parts"]
+    discourse = {"relation_readings": rows("relation_readings.jsonl", RelationReading) if read else [],
+                 "claims": rows("claims.jsonl", Claim) if read else [],
+                 "concept_checks": rows("concept_checks.jsonl", ConceptCheck) if read else [],
+                 "discourse_profile": json.loads((folder / "discourse_profile.json").read_bytes()) if read
+                 else {"status": "not_read", "reason": "the corpus has no discourse step", "method": "discourse/1"}}
+    return {"manifest": manifest, "bundle": bundle, "passages": passages, "mentions": mentions,
+            "sentences": sentences, "transcript_profile": profile, **discourse,
             "entities": rows("entities.jsonl", CorpusEntity), "assignments": rows("assignments.jsonl", MentionAssignment),
             "coreference_links": rows("coreference_links.jsonl", CoreferenceLink),
             "relation_contexts": rows("relation_contexts.jsonl", RelationContext),

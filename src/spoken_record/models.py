@@ -36,7 +36,8 @@ class Episode(Record):
 class TranscriptVersion(Record):
     transcript_version_id: str
     episode_id: str
-    kind: Literal["raw_asr", "plain_text"]
+    # raw_asr: Whisper JSON; timed_text: WebVTT, SRT or Podcast Namespace JSON; plain_text: no times.
+    kind: Literal["raw_asr", "timed_text", "plain_text"]
     text: str = Field(min_length=1)
     source_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     adapter: str
@@ -54,6 +55,8 @@ class SourceSegment(Record):
     start_s: float | None = Field(default=None, ge=0)
     end_s: float | None = Field(default=None, ge=0)
     speaker_label: str | None = None
+    # A role the corpus profile names for the label ("host", "guest"); None when not named.
+    speaker_role: str | None = None
     quality: dict[str, float | None] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -103,4 +106,6 @@ class SourceBundle(BaseModel):
             raise ValueError("segment coverage misses the transcript tail")
         if self.transcript.kind == "raw_asr" and not self.segments:
             raise ValueError("raw ASR must provide aligned segments")
+        if self.transcript.kind == "timed_text" and (not self.segments or any(s.start_s is None for s in self.segments)):
+            raise ValueError("a timed transcript must give every segment its times")
         return self

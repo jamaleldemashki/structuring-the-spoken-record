@@ -6,6 +6,7 @@ from pathlib import Path
 
 from spoken_record.adapters.base import sha256
 from spoken_record.adapters.hop_whisper import HoPWhisperAdapter, MetadataIndex
+from spoken_record.adapters.timed_text import FORMATS, CueAdapter
 from spoken_record.adapters.whisper_json import FileMetadata, WhisperJsonAdapter
 from spoken_record.models import SourceBundle
 
@@ -45,7 +46,7 @@ def dump_jsonl(path: Path, rows: list) -> None:
             handle.write(json.dumps(data, ensure_ascii=False, sort_keys=True) + "\n")
 
 
-ADAPTERS = ("hop_whisper", "whisper_json")
+ADAPTERS = ("hop_whisper", "whisper_json", *FORMATS)
 
 
 def make_adapter(profile: dict, metadata_rows: list[dict]):
@@ -53,7 +54,9 @@ def make_adapter(profile: dict, metadata_rows: list[dict]):
     if profile.get("adapter") == "hop_whisper":
         return HoPWhisperAdapter(MetadataIndex(metadata_rows, profile))
     if profile.get("adapter") == "whisper_json":
-        return WhisperJsonAdapter(FileMetadata(metadata_rows))
+        return WhisperJsonAdapter(FileMetadata(metadata_rows), profile)
+    if profile.get("adapter") in FORMATS:
+        return CueAdapter(profile["adapter"], FileMetadata(metadata_rows), profile)
     raise ValueError(f"unknown transcript adapter {profile.get('adapter')!r}; supported: {', '.join(ADAPTERS)}")
 
 
@@ -93,8 +96,9 @@ class IngestSetup:
 
     def source_path(self, name: str) -> Path:
         path = workspace_path(self.root, name)
-        if not path.is_relative_to(self.source_root) or path.suffix != ".json":
-            raise ValueError("selected transcript must be a JSON file in the configured source directory")
+        if not path.is_relative_to(self.source_root) or path.suffix not in self.adapter.suffixes:
+            raise ValueError(f"selected transcript must be a {'/'.join(self.adapter.suffixes)} file in the "
+                             "configured source directory")
         return path
 
     def skip_reason(self, name: str) -> tuple[str, str] | None:

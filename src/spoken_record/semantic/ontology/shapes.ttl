@@ -1,0 +1,356 @@
+# SHACL shapes of the semantic export (SHACL, W3C Recommendation 2017-07-20).
+#
+# They check structure: that every resource has its identifier, that references lead to resources
+# of the right kind, that spans lie where they say, that scores are in range, that statements
+# carry attribution and provenance, and that nothing points into another archive. A conforming
+# export is well formed; it is not thereby true: whether an assertion is correct is what its
+# evidence and verdict are about, and no shape judges it.
+#
+# Validate the instance data together with ontology.ttl and vocabulary.ttl (sh:class follows
+# rdfs:subClassOf, and the endpoint checks read the predicates' types).
+
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix sr: <https://spoken-record.example/ontology#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+@prefix oa: <http://www.w3.org/ns/oa#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix srsh: <https://spoken-record.example/ontology/shapes#> .
+
+srsh: a owl:Ontology ;
+    rdfs:label "Spoken Record shapes"@en ;
+    owl:versionInfo "1.1.0" ;
+    sh:declare [ sh:prefix "sr" ; sh:namespace "https://spoken-record.example/ontology#"^^xsd:anyURI ] ,
+               [ sh:prefix "rdf" ; sh:namespace "http://www.w3.org/1999/02/22-rdf-syntax-ns#"^^xsd:anyURI ] ,
+               [ sh:prefix "rdfs" ; sh:namespace "http://www.w3.org/2000/01/rdf-schema#"^^xsd:anyURI ] ,
+               [ sh:prefix "oa" ; sh:namespace "http://www.w3.org/ns/oa#"^^xsd:anyURI ] .
+
+# --- 1. Identifiers ---------------------------------------------------------------------------
+
+srsh:Identified a sh:NodeShape ;
+    rdfs:comment "Every record resource has exactly one non-empty identifier: the record id it has in the build."@en ;
+    sh:targetClass sr:Podcast, sr:Episode, sr:TranscriptVersion, sr:SourceSegment, sr:Passage, sr:Sentence,
+        sr:Mention, sr:Entity, sr:MergedEntity, sr:ExternalIdentifier, sr:LinkCandidate, sr:Assertion,
+        sr:EvidenceSpan, sr:CoOccurrence, sr:ContextualAssociation, sr:PassageSimilarity, sr:Build ;
+    sh:property [ sh:path sr:identifier ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ; sh:minLength 1 ;
+                  sh:message "missing identifier" ] .
+
+# --- 2. Source spans --------------------------------------------------------------------------
+
+srsh:Span a sh:NodeShape ;
+    rdfs:comment "A span has one start and one end, counted in code points from the start of the transcript, start before end."@en ;
+    sh:targetClass sr:TextSpan ;
+    sh:property [ sh:path oa:start ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:integer ; sh:minInclusive 0 ;
+                  sh:lessThan oa:end ; sh:message "invalid source span" ] ,
+                [ sh:path oa:end ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:integer ; sh:message "invalid source span" ] .
+
+srsh:SpanInTranscript a sh:NodeShape ;
+    rdfs:comment "A span ends inside its transcript version (directly, or through its passage)."@en ;
+    sh:targetClass sr:TextSpan ;
+    sh:sparql [ sh:prefixes srsh: ; sh:message "invalid source span: it ends after its transcript" ;
+        sh:select """
+            SELECT $this ?value WHERE {
+                $this oa:end ?value .
+                { $this sr:transcriptVersion ?tv } UNION { $this sr:passage ?p . ?p sr:transcriptVersion ?tv }
+                ?tv sr:length ?length .
+                FILTER (?value > ?length)
+            }""" ] .
+
+srsh:SpanInPassage a sh:NodeShape ;
+    rdfs:comment "Mentions and sentences lie inside their passage."@en ;
+    sh:targetClass sr:Mention, sr:Sentence ;
+    sh:sparql [ sh:prefixes srsh: ; sh:message "invalid source span: outside its passage" ;
+        sh:select """
+            SELECT $this ?value WHERE {
+                $this sr:passage ?value ; oa:start ?start ; oa:end ?end .
+                ?value oa:start ?ps ; oa:end ?pe .
+                FILTER (?start < ?ps || ?end > ?pe)
+            }""" ] .
+
+srsh:EvidenceOverlapsPassage a sh:NodeShape ;
+    rdfs:comment "An evidence span overlaps the passage it is cited by (its context may begin in an earlier passage, at a pronoun's antecedent)."@en ;
+    sh:targetClass sr:EvidenceSpan ;
+    sh:sparql [ sh:prefixes srsh: ; sh:message "invalid source span: evidence outside its passage" ;
+        sh:select """
+            SELECT $this ?value WHERE {
+                $this sr:passage ?value ; oa:start ?start ; oa:end ?end .
+                ?value oa:start ?ps ; oa:end ?pe .
+                FILTER (?end <= ?ps || ?start >= ?pe)
+            }""" ] .
+
+# --- 3. References lead to resources of the right kind ----------------------------------------
+
+srsh:PassageMembership a sh:NodeShape ;
+    sh:targetClass sr:Passage ;
+    sh:property [ sh:path sr:episode ; sh:minCount 1 ; sh:maxCount 1 ; sh:class sr:Episode ; sh:message "broken reference: passage without its episode" ] ,
+                [ sh:path sr:transcriptVersion ; sh:minCount 1 ; sh:maxCount 1 ; sh:class sr:TranscriptVersion ; sh:message "broken reference: passage without its transcript" ] .
+
+srsh:EpisodeMembership a sh:NodeShape ;
+    sh:targetClass sr:Episode ;
+    sh:property [ sh:path sr:podcast ; sh:minCount 1 ; sh:maxCount 1 ; sh:class sr:Podcast ; sh:message "broken reference: episode without its podcast" ] .
+
+srsh:InPassage a sh:NodeShape ;
+    sh:targetClass sr:Sentence, sr:Mention, sr:EvidenceSpan ;
+    sh:property [ sh:path sr:passage ; sh:minCount 1 ; sh:maxCount 1 ; sh:class sr:Passage ; sh:message "broken reference: no passage" ] .
+
+srsh:MentionDenotes a sh:NodeShape ;
+    sh:targetClass sr:Mention ;
+    sh:property [ sh:path sr:denotes ; sh:minCount 1 ; sh:maxCount 1 ; sh:class sr:Entity ; sh:message "broken reference: mention of no entity" ] .
+
+srsh:Merged a sh:NodeShape ;
+    sh:targetClass sr:MergedEntity ;
+    sh:property [ sh:path sr:mergedInto ; sh:minCount 1 ; sh:maxCount 1 ; sh:class sr:Entity ; sh:message "broken reference: merged into no entity" ] .
+
+srsh:EntityStatus a sh:NodeShape ;
+    rdfs:comment "Every entity says how sure its identity is; an open identity stays open, it is not dropped."@en ;
+    sh:targetClass sr:Entity ;
+    sh:property [ sh:path sr:resolutionStatus ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:in ( sr:provisional sr:unresolved sr:reviewed ) ; sh:message "missing or unknown resolution status" ] ,
+                [ sh:path rdfs:label ; sh:minCount 1 ; sh:message "entity without a label" ] .
+
+srsh:Assertion a sh:NodeShape ;
+    sh:targetClass sr:RelationAssertion ;
+    sh:property [ sh:path sr:subject ; sh:minCount 1 ; sh:maxCount 1 ; sh:class sr:Entity ; sh:message "broken reference: subject" ] ,
+                [ sh:path sr:object ; sh:minCount 1 ; sh:maxCount 1 ; sh:class sr:Entity ; sh:message "broken reference: object" ] ,
+                [ sh:path sr:predicate ; sh:minCount 1 ; sh:maxCount 1 ; sh:class sr:Predicate ; sh:message "unknown predicate" ] ,
+                [ sh:path sr:evidence ; sh:minCount 1 ; sh:class sr:EvidenceSpan ; sh:message "broken evidence reference" ] ,
+                [ sh:path sr:verification ; sh:minCount 1 ; sh:maxCount 1 ; sh:class sr:VerificationResult ; sh:message "assertion without its verification" ] .
+
+srsh:Verification a sh:NodeShape ;
+    sh:targetClass sr:VerificationResult ;
+    sh:property [ sh:path sr:verdict ; sh:minCount 1 ; sh:maxCount 1 ; sh:in ( sr:supported sr:contradicted sr:abstain ) ; sh:message "missing verdict" ] .
+
+srsh:Evidence a sh:NodeShape ;
+    sh:targetClass sr:EvidenceSpan ;
+    sh:property [ sh:path sr:episode ; sh:minCount 1 ; sh:maxCount 1 ; sh:class sr:Episode ; sh:message "broken reference: evidence episode" ] ,
+                [ sh:path sr:verification ; sh:minCount 1 ; sh:maxCount 1 ; sh:class sr:VerificationResult ; sh:message "evidence without its verification" ] ,
+                [ sh:path sr:subjectEndpoint ; sh:minCount 1 ; sh:in ( sr:named sr:pronoun ) ] ,
+                [ sh:path sr:objectEndpoint ; sh:minCount 1 ; sh:in ( sr:named sr:pronoun ) ] .
+
+srsh:EvidenceEpisode a sh:NodeShape ;
+    sh:targetClass sr:EvidenceSpan ;
+    sh:sparql [ sh:prefixes srsh: ; sh:message "broken evidence reference: the passage is in another episode" ;
+        sh:select """
+            SELECT $this ?value WHERE {
+                $this sr:episode ?value ; sr:passage ?p . ?p sr:episode ?other .
+                FILTER (?value != ?other)
+            }""" ] .
+
+srsh:Pair a sh:NodeShape ;
+    rdfs:comment "An association is an unordered pair of two different entities."@en ;
+    sh:targetClass sr:CoOccurrence, sr:ContextualAssociation ;
+    sh:property [ sh:path sr:member ; sh:minCount 2 ; sh:maxCount 2 ; sh:class sr:Entity ; sh:message "an association needs two entities" ] .
+
+srsh:Qualified a sh:NodeShape ;
+    sh:targetClass sr:ContextualAssociation ;
+    sh:property [ sh:path sr:qualifies ; sh:minCount 1 ; sh:maxCount 1 ; sh:class sr:CoOccurrence ; sh:message "broken reference: qualifies no co-occurrence" ] ,
+                [ sh:path sr:qualification ; sh:minCount 1 ; sh:maxCount 1 ; sh:in ( sr:close sr:adjacent sr:repeated sr:unknown sr:weak ) ] ,
+                [ sh:path sr:sharedPassage ; sh:minCount 1 ; sh:class sr:Passage ; sh:message "broken evidence reference: shared passage" ] ,
+                [ sh:path sr:policy ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] .
+
+srsh:Similarity a sh:NodeShape ;
+    sh:targetClass sr:PassageSimilarity ;
+    sh:property [ sh:path sr:sourcePassage ; sh:minCount 1 ; sh:maxCount 1 ; sh:class sr:Passage ; sh:message "broken reference: source passage" ] ,
+                [ sh:path sr:targetPassage ; sh:minCount 1 ; sh:maxCount 1 ; sh:class sr:Passage ; sh:message "broken reference: target passage" ] ,
+                [ sh:path sr:score ; sh:minCount 1 ; sh:datatype xsd:double ; sh:minInclusive -1.0 ; sh:maxInclusive 1.0 ] .
+
+srsh:Link a sh:NodeShape ;
+    sh:targetClass sr:ExternalIdentifier ;
+    sh:property [ sh:path sr:linkStatus ; sh:minCount 1 ; sh:maxCount 1 ; sh:in ( sr:linked sr:ambiguous sr:nil sr:not_attempted ) ] ,
+                [ sh:path sr:item ; sh:maxCount 1 ; sh:nodeKind sh:IRI ] ,
+                [ sh:path sr:candidate ; sh:class sr:LinkCandidate ; sh:message "broken reference: link candidate" ] .
+
+# --- 4. Endpoint types and predicate combinations ---------------------------------------------
+
+srsh:EndpointTypes a sh:NodeShape ;
+    rdfs:comment "Subject and object have a type the predicate allows (the registry's subject and object types). A statement the checks after the merge withheld, or NLI did not support, is kept for inspection with its reasons and may break it; one without a validation status (an export of a build before Phase 4) may not."@en ;
+    sh:targetClass sr:RelationAssertion ;
+    sh:sparql [ sh:prefixes srsh: ; sh:message "invalid endpoint type: subject" ;
+        sh:select """
+            SELECT $this ?value WHERE {
+                $this sr:predicate ?p ; sr:subject ?value .
+                FILTER NOT EXISTS { ?p sr:subjectType ?type . ?value rdf:type ?type }
+                FILTER NOT EXISTS { $this sr:validationStatus ?status FILTER (?status != sr:asserted) }
+            }""" ] ,
+              [ sh:prefixes srsh: ; sh:message "invalid endpoint type: object" ;
+        sh:select """
+            SELECT $this ?value WHERE {
+                $this sr:predicate ?p ; sr:object ?value .
+                FILTER NOT EXISTS { ?p sr:objectType ?type . ?value rdf:type ?type }
+                FILTER NOT EXISTS { $this sr:validationStatus ?status FILTER (?status != sr:asserted) }
+            }""" ] .
+
+srsh:Validation a sh:NodeShape ;
+    rdfs:comment "A status from the checks after the merge; a withheld statement says why, an asserted one has no reason and shows in the app only if supported."@en ;
+    sh:targetClass sr:Assertion ;
+    sh:property [ sh:path sr:validationStatus ; sh:maxCount 1 ; sh:in ( sr:asserted sr:withheld sr:notSupported ) ; sh:message "invalid validation status" ] ,
+                [ sh:path sr:validationReason ; sh:in ( sr:endpointType sr:chronology sr:discourse ) ; sh:message "invalid validation reason" ] ;
+    sh:sparql [ sh:prefixes srsh: ; sh:message "a withheld statement without a reason, or an asserted one with one" ;
+        sh:select """
+            SELECT $this WHERE {
+                { $this sr:validationStatus sr:withheld FILTER NOT EXISTS { $this sr:validationReason ?r } }
+                UNION { $this sr:validationStatus sr:asserted ; sr:validationReason ?r }
+            }""" ] ,
+              [ sh:prefixes srsh: ; sh:message "a withheld statement shown in the app" ;
+        sh:select """
+            SELECT $this WHERE { $this sr:validationStatus sr:withheld ; sr:shownInApp true . }""" ] .
+
+srsh:BoundedClaim a sh:NodeShape ;
+    rdfs:comment "A bounded claim keeps its proposition, its family, its stance and whose it is."@en ;
+    sh:targetClass sr:BoundedClaim ;
+    sh:property [ sh:path sr:proposition ; sh:minCount 1 ; sh:maxCount 1 ; sh:class sr:PhilosophicalProposition ; sh:message "a claim without its proposition" ] ,
+                [ sh:path sr:claimFamily ; sh:minCount 1 ; sh:maxCount 1 ; sh:in ( sr:attributedCausation sr:necessaryCondition sr:propositionStance ) ] ,
+                [ sh:path sr:stance ; sh:minCount 1 ; sh:maxCount 1 ; sh:in ( sr:holds sr:doesNotHold sr:agrees sr:disagrees sr:accepts sr:rejects ) ] ,
+                [ sh:path sr:discourseFunction ; sh:minCount 1 ; sh:maxCount 1 ; sh:class sr:DiscourseFunction ] ,
+                [ sh:path sr:attributedTo ; sh:maxCount 1 ; sh:class sr:Entity ] ,
+                [ sh:path sr:otherParty ; sh:maxCount 1 ; sh:class sr:Entity ] ,
+                [ sh:path sr:slot ; sh:class sr:ClaimSlot ] ;
+    sh:sparql [ sh:prefixes srsh: ; sh:message "missing required attribution: a claim of no one" ;
+        sh:select """
+            SELECT $this WHERE {
+                FILTER NOT EXISTS { $this sr:attributedTo ?who }
+                FILTER NOT EXISTS { $this sr:narratorClaim true }
+            }""" ] ,
+              [ sh:prefixes srsh: ; sh:message "a stance on a proposition read as sufficiency or general agreement" ;
+        sh:select """
+            SELECT $this WHERE {
+                $this sr:stance ?stance ; sr:claimFamily ?family .
+                FILTER ((?family = sr:propositionStance) != (?stance IN (sr:agrees, sr:disagrees, sr:accepts, sr:rejects)))
+            }""" ] .
+
+srsh:ConceptRelation a sh:NodeShape ;
+    rdfs:comment "A relation between ideas comes from one claim and is the claim's source's position."@en ;
+    sh:targetClass sr:ConceptRelation ;
+    sh:property [ sh:path sr:fromClaim ; sh:minCount 1 ; sh:maxCount 1 ; sh:class sr:BoundedClaim ; sh:message "a relation between ideas without its claim" ] ;
+    sh:sparql [ sh:prefixes srsh: ; sh:message "missing required attribution: a relation between ideas attributed to someone other than its claim's source" ;
+        sh:select """
+            SELECT $this ?value WHERE {
+                $this sr:fromClaim ?claim ; sr:attributedTo ?value .
+                FILTER NOT EXISTS { ?claim sr:attributedTo ?value }
+            }""" ] .
+
+srsh:PredicateCombination a sh:NodeShape ;
+    rdfs:comment "The kind of statement, the attribution, the stance and the verdict fit the predicate and the evidence."@en ;
+    sh:targetClass sr:RelationAssertion ;
+    sh:sparql [ sh:prefixes srsh: ; sh:message "invalid predicate combination: the assertion is not of its predicate's kind" ;
+        sh:select """
+            SELECT $this ?value WHERE {
+                $this sr:predicate ?value .
+                ?value sr:category ?kind .
+                FILTER NOT EXISTS { $this rdf:type ?kind }
+            }""" ] ,
+              [ sh:prefixes srsh: ; sh:message "invalid predicate combination: a stance its predicate does not state" ;
+        sh:select """
+            SELECT $this ?value WHERE {
+                $this sr:stance ?value ; sr:predicate ?p .
+                FILTER NOT EXISTS { ?p sr:stance ?value }
+            }""" ] ,
+              [ sh:prefixes srsh: ; sh:message "invalid predicate combination: subject and object are the same entity" ;
+        sh:select """
+            SELECT $this ?value WHERE { $this sr:subject ?value ; sr:object ?value . }""" ] ,
+              [ sh:prefixes srsh: ; sh:message "invalid predicate combination: supported without supported evidence" ;
+        sh:select """
+            SELECT $this (COUNT(DISTINCT ?passage) AS ?found) WHERE {
+                $this sr:verification ?check ; sr:predicate ?p . ?check sr:verdict sr:supported .
+                ?p sr:minSupportedPassages ?needed .
+                OPTIONAL { $this sr:evidence ?e . ?e sr:verification ?echeck ; sr:passage ?passage . ?echeck sr:verdict sr:supported }
+            }
+            GROUP BY $this ?needed
+            HAVING (COUNT(DISTINCT ?passage) < ?needed)""" ] ,
+              [ sh:prefixes srsh: ; sh:message "invalid predicate combination: contradicted without contradicting evidence" ;
+        sh:select """
+            SELECT $this WHERE {
+                $this sr:verification ?check . ?check sr:verdict sr:contradicted .
+                OPTIONAL { $this sr:evidence ?e . ?e sr:verification ?echeck . ?echeck sr:verdict ?verdict
+                           FILTER (?verdict = sr:contradicted) }
+            }
+            GROUP BY $this
+            HAVING (COUNT(?e) = 0)""" ] .
+
+# --- 5. Attribution ---------------------------------------------------------------------------
+
+srsh:Attribution a sh:NodeShape ;
+    rdfs:comment "A statement is bound to the episodes it was found in; a position is attributed to the thinker who holds it."@en ;
+    sh:targetClass sr:Assertion ;
+    sh:property [ sh:path sr:statedIn ; sh:minCount 1 ; sh:class sr:Episode ; sh:message "missing required attribution: stated in no episode" ] .
+
+srsh:ClaimAttribution a sh:NodeShape ;
+    sh:targetClass sr:AttributedClaim ;
+    sh:property [ sh:path sr:attributedTo ; sh:minCount 1 ; sh:maxCount 1 ; sh:class sr:Entity ; sh:equals sr:subject ;
+                  sh:message "missing required attribution: a claim is attributed to its subject" ] .
+
+srsh:StatedWhereFound a sh:NodeShape ;
+    sh:targetClass sr:RelationAssertion ;
+    sh:sparql [ sh:prefixes srsh: ; sh:message "missing required attribution: evidence from an episode the assertion is not stated in" ;
+        sh:select """
+            SELECT $this ?value WHERE {
+                $this sr:evidence ?e . ?e sr:episode ?value .
+                FILTER NOT EXISTS { $this sr:statedIn ?value }
+            }""" ] .
+
+# --- 6. Confidence ranges ---------------------------------------------------------------------
+
+srsh:Scores a sh:NodeShape ;
+    rdfs:comment "Model confidences and NLI probabilities are numbers between 0 and 1."@en ;
+    sh:targetClass sr:Mention, sr:ExternalIdentifier, sr:VerificationResult, sr:EvidenceSpan, sr:LinkCandidate ;
+    sh:property [ sh:path sr:confidence ; sh:datatype xsd:double ; sh:minInclusive 0.0 ; sh:maxInclusive 1.0 ; sh:message "invalid confidence range" ] ,
+                [ sh:path sr:supportedConfidence ; sh:datatype xsd:double ; sh:minInclusive 0.0 ; sh:maxInclusive 1.0 ; sh:message "invalid confidence range" ] ,
+                [ sh:path sr:entailment ; sh:datatype xsd:double ; sh:minInclusive 0.0 ; sh:maxInclusive 1.0 ; sh:message "invalid confidence range" ] ,
+                [ sh:path sr:contradiction ; sh:datatype xsd:double ; sh:minInclusive 0.0 ; sh:maxInclusive 1.0 ; sh:message "invalid confidence range" ] ,
+                [ sh:path sr:reverseEntailment ; sh:datatype xsd:double ; sh:minInclusive 0.0 ; sh:maxInclusive 1.0 ; sh:message "invalid confidence range" ] ,
+                [ sh:path sr:score ; sh:datatype xsd:double ; sh:minInclusive 0.0 ; sh:maxInclusive 1.0 ; sh:message "invalid confidence range" ] .
+
+# --- 7. Provenance ----------------------------------------------------------------------------
+
+srsh:Provenance a sh:NodeShape ;
+    rdfs:comment "Everything the pipeline produced names the activity that produced it."@en ;
+    sh:targetClass sr:Mention, sr:Entity, sr:MergedEntity, sr:Assertion, sr:EvidenceSpan, sr:VerificationResult,
+        sr:ExternalIdentifier, sr:ExternalMetadata, sr:StatisticalAssociation, sr:BoilerplateSpan ;
+    sh:property [ sh:path prov:wasGeneratedBy ; sh:minCount 1 ; sh:class prov:Activity ; sh:message "missing provenance" ] .
+
+srsh:ExternalSource a sh:NodeShape ;
+    sh:targetClass sr:ExternalMetadata ;
+    sh:property [ sh:path prov:wasDerivedFrom ; sh:minCount 1 ; sh:nodeKind sh:IRI ; sh:message "missing provenance: external metadata without its source item" ] .
+
+srsh:Activity a sh:NodeShape ;
+    sh:targetClass sr:ExtractionActivity ;
+    sh:property [ sh:path sr:build ; sh:minCount 1 ; sh:maxCount 1 ; sh:class sr:Build ; sh:message "missing provenance: activity outside a build" ] .
+
+# --- 8. Cross-corpus references ---------------------------------------------------------------
+
+srsh:OneArchive a sh:NodeShape ;
+    rdfs:comment "A statement, its evidence and its entities belong to one archive: its IRI starts with the base of the podcast its episodes belong to."@en ;
+    sh:targetClass sr:RelationAssertion ;
+    sh:sparql [ sh:prefixes srsh: ; sh:message "cross-corpus reference" ;
+        sh:select """
+            SELECT $this ?value WHERE {
+                { $this sr:statedIn ?episode } UNION { $this sr:evidence ?e . ?e sr:passage ?p . ?p sr:episode ?episode }
+                ?episode sr:podcast ?podcast .
+                { $this sr:subject ?value } UNION { $this sr:object ?value } UNION { $this sr:evidence ?value }
+                UNION { $this sr:statedIn ?value }
+                FILTER (!STRSTARTS(STR(?value), REPLACE(STR(?podcast), "podcast/[^/]+$", ""))
+                        || !STRSTARTS(STR($this), REPLACE(STR(?podcast), "podcast/[^/]+$", "")))
+            }""" ] .
+
+srsh:OneArchiveMention a sh:NodeShape ;
+    sh:targetClass sr:Mention ;
+    sh:sparql [ sh:prefixes srsh: ; sh:message "cross-corpus reference" ;
+        sh:select """
+            SELECT $this ?value WHERE {
+                $this sr:passage ?p ; sr:denotes ?value . ?p sr:episode ?episode . ?episode sr:podcast ?podcast .
+                FILTER (!STRSTARTS(STR(?value), REPLACE(STR(?podcast), "podcast/[^/]+$", ""))
+                        || !STRSTARTS(STR($this), REPLACE(STR(?podcast), "podcast/[^/]+$", "")))
+            }""" ] .
+
+srsh:OneArchiveSimilarity a sh:NodeShape ;
+    sh:targetClass sr:PassageSimilarity, sr:ContextualAssociation ;
+    sh:sparql [ sh:prefixes srsh: ; sh:message "cross-corpus reference" ;
+        sh:select """
+            SELECT $this ?value WHERE {
+                { $this sr:sourcePassage ?value } UNION { $this sr:targetPassage ?value } UNION { $this sr:sharedPassage ?value }
+                UNION { $this sr:member ?value }
+                FILTER (!STRSTARTS(STR(?value), REPLACE(STR($this), "(similarity|association)/[^/]+$", "")))
+            }""" ] .

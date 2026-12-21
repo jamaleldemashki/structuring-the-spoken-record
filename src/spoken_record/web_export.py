@@ -9,7 +9,7 @@ separate so the app can show what each kind of connection does and doesn't mean.
 import hashlib
 import json
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 from urllib.parse import quote
 
@@ -23,8 +23,10 @@ SCHEMA_VERSION = 2
 
 
 def encode(value) -> bytes:
-    """JSON written the same way every time, so validation can compare a rebuild byte for byte."""
-    return (json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+    """JSON written the same way every time, so validation can compare a rebuild byte for byte. Strict
+    JSON: a NaN or an infinity is an error here, not a "NaN" a browser cannot parse."""
+    return (json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+            + "\n").encode("utf-8")
 
 
 # Cloudflare Pages serves files up to 25 MiB; a larger data file is split well below that.
@@ -104,22 +106,54 @@ def site_row(site: SiteConfig, present_types: set[str]) -> dict:
         "era_label": site.era_label if site.era_facet else None, "entity_types": types,
         "lifespan_type": site.lifespan_type, "lived_presets": [p.model_dump() for p in site.lived_presets],
         "search_placeholder": site.search_placeholder, "co_discussed_level": site.co_discussed_level,
-        "co_discussed_item_level": site.co_discussed_item_level}
+        "co_discussed_item_level": site.co_discussed_item_level,
+        # Only when given, so an archive that names no view keeps its site.json as before.
+        **({"view_labels": dict(sorted(site.view_labels.items()))} if site.view_labels else {})}
+
+
+def clip(span, passage) -> list[int] | None:
+    """A transcript range as a range inside the passage text, cut at its ends."""
+    if span is None:
+        return None
+    start, end = max(span[0], passage["char_start"]), min(span[1], passage["char_end"])
+    return [start - passage["char_start"], end - passage["char_start"]] if start < end else None
+
+
+def quotes(pieces: list[dict], passages: dict) -> list[dict]:
+    """Where exactly each passage says it (master plan 4.6): the sentence, the two ends and a
+    pronoun's name, as ranges inside the passage text. One per sentence, strongest first."""
+    out, seen = [], set()
+    for e in sorted(pieces, key=piece_order):
+        if e.get("occurrence") in seen:
+            continue
+        seen.add(e.get("occurrence"))
+        p = passages[e["passage_id"]]
+        ends = [clip(e.get("subject_span"), p), clip(e.get("object_span"), p),
+                *(clip(e[f"{side}_antecedent"]["span"], p) for side in ("subject", "object") if f"{side}_antecedent" in e)]
+        out.append({"passage_id": e["passage_id"], "sentence": clip(e.get("focal"), p),
+                    "ends": [span for span in ends if span], **({"time": e["time"]} if e.get("time") else {})})
+    return out
 
 
 def relation_edges(relations: list[dict], config: WebExportConfig, shown: set[str] | None = None,
-                   examples: set[str] | None = None) -> list[dict]:
+                   examples: set[str] | None = None, passages: dict | None = None) -> list[dict]:
     """The relations the NLI check supported, as directed and named edges. The evidence is
     the supported pieces outside boilerplate. ``shown`` limits the edges to entities that
     get edges at all. An entity used as a named example (``examples``, roles.py) gets no named
-    relations: "Bernard criticized Hiawatha" is about an argument that uses the example."""
+    relations: "Bernard criticized Hiawatha" is about an argument that uses the example.
+
+    A relation the checks after the merge withheld (assertion_checks.py: "status") is not an
+    edge, and the evidence of one they kept is only the pieces that state it; each edge then says
+    where in each passage (``quotes``, given ``passages``)."""
     edges = []
     examples = examples or set()
     for r in relations:
-        pieces = [e for e in r["evidence"] if e["nli"] == "supported" and not e.get("boilerplate")]
+        checked = "status" in r
+        pieces = [e for e in r["evidence"] if e["nli"] == "supported" and not e.get("boilerplate")
+                  and (not checked or e.get("assertive"))]
         if r["decision"] != "supported" or not pieces or r["predicate"] in config.hidden_predicates \
                 or (shown is not None and not {r["source"], r["target"]} <= shown) \
-                or {r["source"], r["target"]} & examples:
+                or {r["source"], r["target"]} & examples or (checked and r["status"] != "asserted"):
             continue
         edges.append({"id": stable_id("we", r["source"], r["predicate"], r["target"]),
             "kind": "relation", "source": r["source"], "target": r["target"], "predicate": r["predicate"],
@@ -129,8 +163,64 @@ def relation_edges(relations: list[dict], config: WebExportConfig, shown: set[st
             **({"group": config.predicate_groups[r["predicate"]]} if r["predicate"] in config.predicate_groups else {}),
             "status": "nli_supported", "confidence": round(max(e["score"] for e in pieces), 4),
             "evidence": list(dict.fromkeys(e["passage_id"] for e in sorted(pieces, key=piece_order))),
-            "support": support(r, pieces)})
+            "support": support(r, pieces),
+            **({"quotes": quotes(pieces, passages)} if checked and passages is not None else {})})
     return edges
+
+
+def claim_edges(claims: list[dict], config: WebExportConfig, shown: set[str], passages: dict) -> list[dict]:
+    """The experimental relations between two ideas that attributed claims give (claims.py): one
+    edge per pair and predicate, saying whose claims they are. The views leave them out."""
+    groups = defaultdict(list)
+    for c in claims:
+        rel = c["concept_relation"]
+        if rel and rel["status"] == "asserted" and {rel["subject"], rel["object"]} <= shown:
+            groups[(rel["subject"], rel["predicate"], rel["object"])].append(c)
+    edges = []
+    for (subject, predicate, obj), rows in sorted(groups.items()):
+        rows.sort(key=lambda c: (-c["concept_relation"]["entailment"], c["passage_id"], c["id"]))
+        label = config.predicate_labels.get(predicate, predicate.replace("_", " "))
+        edges.append({"id": stable_id("we", subject, predicate, obj), "kind": "relation", "source": subject,
+                      "target": obj, "predicate": predicate, "label": label,
+                      "inverse_label": config.inverse_labels.get(predicate, f"{label} (by)"),
+                      **({"group": config.predicate_groups[predicate]} if predicate in config.predicate_groups else {}),
+                      "status": "nli_supported", "experimental": True,
+                      "attributed_to": sorted({c["source"]["entity"] for c in rows if c["source"]["entity"]}),
+                      "narrator": any(c["source"]["kind"] == "narrator" for c in rows),
+                      "confidence": max(c["concept_relation"]["entailment"] for c in rows),
+                      "evidence": list(dict.fromkeys(c["passage_id"] for c in rows)),
+                      "support": {"passages": len({c["passage_id"] for c in rows}),
+                                  "episodes": len({c["episode_id"] for c in rows}), "named_passages": 0,
+                                  "contradicted": 0, "entailment": max(c["concept_relation"]["entailment"] for c in rows),
+                                  "reverse_entailment": None, "proposal": None},
+                      "quotes": [{"passage_id": c["passage_id"], "sentence": clip(c["span"], passages[c["passage_id"]]),
+                                  "ends": [span for span in (clip(c["slots"][k]["span"], passages[c["passage_id"]])
+                                                             for k in sorted(c["slots"])) if span]} for c in rows]})
+    return edges
+
+
+def claim_rows(claims: list[dict], shown_entities: set[str], passages: dict, non_assertive: set[str]) -> list[dict]:
+    """The claims the entity panel lists: those with a known source (or the narrator) in a
+    sentence that states them, as ranges inside their passage."""
+    out = []
+    for c in claims:
+        source = c["source"]["entity"]
+        if c["function"] in non_assertive or (source is None and c["source"]["kind"] != "narrator") \
+                or (source is not None and source not in shown_entities):
+            continue
+        p = passages[c["passage_id"]]
+        other = c["other"]["entity"] if c["other"] and c["other"]["entity"] in shown_entities else None
+        out.append({"id": c["id"], "family": c["family"], "form": c["form"], "source": source,
+                    "narrator": c["source"]["kind"] == "narrator", "stance": c["stance"], "other": other,
+                    "passage_id": c["passage_id"], "sentence": clip(c["span"], p),
+                    "proposition": c["proposition"]["text"], "proposition_span": clip(c["proposition"]["span"], p),
+                    "slots": {k: {"text": v["text"], "span": clip(v["span"], p),
+                                  "entities": [x for x in v["entities"] if x in shown_entities]}
+                              for k, v in c["slots"].items()},
+                    "polarity": c["polarity"], "qualifications": c["qualifications"],
+                    "concept_relation": c["concept_relation"]["predicate"]
+                    if c["concept_relation"] and c["concept_relation"]["status"] == "asserted" else None})
+    return out
 
 
 def named_ends(piece: dict) -> bool:
@@ -263,7 +353,9 @@ def build_web_data(graph: dict, config: WebExportConfig, review_rows: list[dict]
     types = {n["id"]: n["type"] for n in graph["nodes"]}
     shown = {n["id"] for n in visible if not n.get("generic")}
     examples = {n["id"] for n in visible if n.get("role")}
-    edges = relation_edges(graph["relations"], config, shown, examples) + \
+    passage_by_id = {p["id"]: p for p in graph["passages"]}
+    edges = relation_edges(graph["relations"], config, shown, examples, passage_by_id) + \
+        claim_edges(graph.get("claims", []), config, shown, passage_by_id) + \
         co_discussed_edges(graph["co_occurrence"], types, config, shown)
     related = sorted(({"source": r["source"], "target": r["target"], "score": round(r["score"], 4), "rank": r["rank"],
                        "shared_entity_ids": r["shared_entity_ids"]}
@@ -276,7 +368,9 @@ def build_web_data(graph: dict, config: WebExportConfig, review_rows: list[dict]
         "relation_status": "nli_supported", "discovery_method": config.discovery_method,
         "lifespans": "enriched", "dated_entities": sum("life" in r for r in entity_rows),
         "example_entities": len(examples), "identities_to_review": len(flagged),
-        "identities_left_out_of_views": sum(r["exclude_from_views"] for r in review_rows)}
+        "identities_left_out_of_views": sum(r["exclude_from_views"] for r in review_rows),
+        **({"withheld_relations": graph["counts"]["withheld_relations"],
+            "experimental_edges": sum(bool(e.get("experimental")) for e in edges)} if "claims" in graph else {})}
     # The headings for relations, in the order the config first names them.
     groups = list(dict.fromkeys(config.predicate_groups.values()))
     payload = {"site.json": {**site_row(site, {r["type"] for r in entity_rows}), **({"relation_groups": groups} if groups else {}),
@@ -284,4 +378,9 @@ def build_web_data(graph: dict, config: WebExportConfig, review_rows: list[dict]
                "episodes.json": episode_rows,
                "passages.json": passage_rows, "entities.json": entity_rows, "edges.json": edges,
                "related.json": related, "summary.json": summary}
-    return {name: encode(payload[name]) for name in DATA_FILES}
+    files = {name: encode(payload[name]) for name in DATA_FILES}
+    if "claims" in graph:
+        # Builds with the discourse step only, so the app data of older builds stays the same.
+        files["claims.json"] = encode(claim_rows(graph["claims"], {r["id"] for r in entity_rows}, passage_by_id,
+                                                 set(graph["provenance"]["non_assertive"])))
+    return files
