@@ -1,57 +1,62 @@
 # Structuring the Spoken Record
 
-**Graph-Based Exploration of Podcast Transcripts, a History of Philosophy Case Study**
+Graph-based exploration of podcast transcripts, with *History of Philosophy without any gaps*
+as the case study. MA thesis, Leibniz Universität Hannover (L3S).
 
-MA thesis by Jamal Eldemashki (Leibniz Universität Hannover / TIB), Aug 2026 – Feb 2027.
+The pipeline turns the transcripts of a podcast or lecture series into a linked archive: the
+people, concepts, works and schools that are discussed, how they relate, what is claimed and by
+whom, and the passage behind every connection. The web app lets you search it, explore it as a
+map and listen to the passages.
 
-## What this is about
-
-Long-running podcasts accumulate huge archives of spoken content that stay siloed episode by episode, once a transcript exists it's searchable on its own, but nothing connects a mention of a person, concept, or work to related discussions elsewhere in the archive, or shows how a topic was treated at different points over time.
-
-This thesis designs and implements a pipeline that takes a podcast archive and produces a structured, interconnected representation of the entities and relationships it contains, plus a navigation/exploration layer on top of the recordings. Applied to the _History of Philosophy_ podcast, the pipeline:
-
-1. **Prepares the corpus**, cleans and linguistically normalizes transcripts and episode metadata.
-2. **Extracts and resolves entities**, philosophers, concepts, works, schools, speakers, places, and historical periods, mentioned across hundreds of episodes, resolving different mentions of the same entity and linking to external identifiers where appropriate.
-3. **Constructs relationships and represents them as a graph**, an attributed property graph plus a complementary RDF/OWL representation (an "Open Knowledge Format" graph), so the result is both a visual, interactively explorable interface and a machine-readable interface for formal querying and reuse.
-4. **Builds an interactive exploration interface**, search, filter, and focused navigation across entities and episodes.
-5. **Evaluates** extraction quality, usability, and analytical value, and tests whether the pipeline transfers to a second, differently structured podcast or video series.
-
-The corpus itself, around 700 Whisper-transcribed episodes spanning the main _History of Philosophy_ show and its Africana, Indian, Chinese, and German-philosophy sub-series, plus scraped episode metadata, was provided directly by the supervisor, who did the transcription himself. This thesis's own contribution starts at corpus validation and cleaning and runs through extraction, resolution, representation, and interface.
-
-## What is in this repository
+This repository holds the code only. Transcripts, builds, documentation and research notes are
+kept locally.
 
 ```
-src/spoken_record/   the pipeline (Python)
-config/              the corpus config of each podcast and the settings of every step
-web/                 the exploration web app (Svelte, TypeScript, Cytoscape)
-tests/               pipeline tests on synthetic transcripts with offline model fakes
-scripts/             the HoP corpus audit that episode selection and metadata rely on
-data/audit/          output of that audit (metadata joins and checksums, no transcript text)
+src/spoken_record/   the pipeline
+config/              corpus settings of each podcast and the settings of every step
+tests/               tests on invented sentences, with offline stand-ins for the models
+scripts/             corpus preparation, task checks and evaluation scripts
+web/                 the web app (Svelte, TypeScript)
 schema/              JSON schema of the source records
 ```
 
-One command processes the chosen episodes and builds the archive:
+## Setup
+
+Python 3.11:
 
 ```sh
-spoken-record update --corpus config/hop.json --episodes "HoP 230-254"
+python3.11 -m venv .venv
+.venv/bin/python -m pip install -r requirements-dev.lock
+.venv/bin/python -m pip install -r requirements-model.lock
+.venv/bin/python -m pip install -r requirements-coreference.lock
+.venv/bin/python -m pip install seqeval==1.2.2 --use-pep517
+.venv/bin/python -m pip install -r requirements-relations.lock
+.venv/bin/python -m pip install rdflib==7.6.0 pyshacl==0.40.2 pyoxigraph==0.5.13 "pyyaml>=6,<7"
+.venv/bin/python -m pip install --no-deps --no-build-isolation -e .
 ```
 
-The pipeline works from the bottom up. Each episode is processed on its own and stored in its
-own folder: passages, mentions (GLiNER), the entities of the episode, pronoun links (FCoref),
-relations (GLiREL) and their check against the transcript (NLI), and passage vectors (MPNet).
-An episode is processed once and only again when its transcript or the settings change. The
-corpus build then joins all episodes: it merges the same person, work or concept across
-episodes, links them to Wikidata, finds related passages in other episodes, adds lifespans
-and portraits, and writes the knowledge graph of the archive (`graph.json`), from which the
-data for the web app is made. Adding a new episode only runs the models on that episode.
+## Run
 
-Every connection in the app opens the passages behind it and plays the audio from there.
-Nothing in the pipeline or the app is specific to History of Philosophy. A podcast is
-described by one corpus config, see [DEVELOPMENT.md](DEVELOPMENT.md#add-another-podcast).
+```sh
+# process the episodes and build the archive and the app data
+spoken-record update --corpus config/hop.json --episodes "HoP 230-254" --build-id hop-230-254
 
-- [DEVELOPMENT.md](DEVELOPMENT.md): setup, running the pipeline and the web app, adding episodes and podcasts
-- [ARCHITECTURE.md](ARCHITECTURE.md): the two layers, the merge rules, the records and the cache
+# check a build
+spoken-record validate --build data/builds/hop-230-254
 
-The transcripts were provided by the supervisor and are not in this repository. Everything
-that contains transcript text (`data/episodes/`, `data/builds/`, `data/cache/`, `export/`,
-`web/public/data/`) stays local and is ignored by git.
+# RDF, SHACL and Open Knowledge Format export, with the competency questions
+spoken-record semantic --build data/builds/hop-230-254 --settings config/semantic.hop-v1.json --check
+
+# tests
+.venv/bin/python -m pytest
+```
+
+The web app reads the app data of a build:
+
+```sh
+cd web
+npm install
+npm run data -- ../export/hop-230-254-web                           # the main archive
+npm run data -- ../export/<other-build>-web open-yale-philosophy    # optional second archive
+npm run dev
+```

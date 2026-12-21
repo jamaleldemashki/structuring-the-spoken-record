@@ -28,9 +28,7 @@ venv/
 build/
 dist/
 .cache/
-data/episodes/
-data/builds/
-data/cache/
+/data/
 export/
 
 # Web app: dependencies, build output, and transcript-bearing data copied from an export
@@ -58,8 +56,16 @@ notes/
 /reference/action-research/
 /PapersMarkdown/
 
-# Pages fetched by scripts/complete_metadata.py (64 MB); the completed metadata itself is kept.
-data/metadata/page_cache/
-
 # Launch material (demo video, social media campaign, posters); kept locally, not in the repo.
 marketing/
+
+# Second corpus of the transfer experiment (Open Yale Courses), fetched by scripts/open_yale_corpus.py
+/OpenYale/
+
+# The repository holds the code only. Documentation, design records, planning notes, data and
+# builds are kept locally.
+/docs/
+/ARCHITECTURE.md
+/DEVELOPMENT.md
+/technical_atlas/
+/klima_2026-11-08/
